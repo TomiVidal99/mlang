@@ -1,37 +1,22 @@
-# Compiler
 CC = gcc
+CFLAGS = -Wall -Wextra -std=c11 -O2 -Iinclude -Ivendor
+LDFLAGS = 
 
-# Directories
-SRC_DIR = src
-BIN_DIR = bin
-INCLUDE_DIR = include
+TARGET = build/mlang
+SRCS = $(wildcard src/*.c) $(wildcard vendor/*.c)
+OBJS = $(patsubst %.c, build/%.o, $(SRCS))
 
-# Output executable
-TARGET = $(BIN_DIR)/server
-
-# Source files and object files
-SRC_FILES = $(wildcard $(SRC_DIR)/*.c)
-OBJ_FILES = $(patsubst $(SRC_DIR)/%.c, $(BIN_DIR)/%.o, $(SRC_FILES))
-
-# Compiler flags
-CFLAGS = -Wall -Wextra -I$(INCLUDE_DIR)
-
-# Rules
 all: $(TARGET)
 
-$(TARGET): $(OBJ_FILES)
-	@mkdir -p $(BIN_DIR)
-	$(CC) $(OBJ_FILES) -o $(TARGET)
+$(TARGET): $(OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(OBJS) -o $@ $(LDFLAGS)
 
-$(BIN_DIR)/%.o: $(SRC_DIR)/%.c $(INCLUDE_DIR)/%.h
-	@mkdir -p $(BIN_DIR)
+build/%.o: %.c
+	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-parser: $(BIN_DIR)/parser.o
-
-tokenizer: $(BIN_DIR)/tokenizer.o
-
 clean:
-	rm -rf $(BIN_DIR)
+	rm -rf build
 
-.PHONY: all clean parser tokenizer
+.PHONY: all clean
