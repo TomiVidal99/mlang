@@ -156,6 +156,7 @@ static void handle_initialize(const cJSON *id) {
     cJSON_AddNumberToObject(caps, "textDocumentSync", 1);
     cJSON_AddBoolToObject(caps, "documentSymbolProvider", 1);
     cJSON_AddBoolToObject(caps, "definitionProvider", 1);
+    cJSON_AddBoolToObject(caps, "referencesProvider", 1);
     cJSON_AddBoolToObject(caps, "hoverProvider", 1);
 
     cJSON_AddBoolToObject(comp_opts, "resolveProvider", 0);
@@ -253,6 +254,45 @@ static void handle_definition(const cJSON *id, const cJSON *params) {
     cJSON_AddStringToObject(loc, "uri", doc->uri);
     cJSON_AddItemToObject(loc, "range", make_range(def->line, def->column, def->line, def->column + strlen(def->name)));
     send_json(make_response(id, loc));
+}
+
+static void handle_references(const cJSON *id, const cJSON *params) {
+    const cJSON *td = cJSON_GetObjectItemCaseSensitive(params, "textDocument");
+    const cJSON *uri = cJSON_GetObjectItemCaseSensitive(td, "uri");
+    const cJSON *pos = cJSON_GetObjectItemCaseSensitive(params, "position");
+    const cJSON *line = cJSON_GetObjectItemCaseSensitive(pos, "line");
+    const cJSON *character = cJSON_GetObjectItemCaseSensitive(pos, "character");
+    const cJSON *context = cJSON_GetObjectItemCaseSensitive(params, "context");
+    const cJSON *inc_decl_item = cJSON_GetObjectItemCaseSensitive(context, "includeDeclaration");
+
+    Document *doc = cJSON_IsString(uri) ? find_doc(uri->valuestring) : NULL;
+    cJSON *arr = cJSON_CreateArray();
+
+    if (!doc || !doc->has_analysis || !cJSON_IsNumber(line) || !cJSON_IsNumber(character)) {
+        send_json(make_response(id, arr));
+        return;
+    }
+
+    bool include_declaration = cJSON_IsBool(inc_decl_item) ? cJSON_IsTrue(inc_decl_item) : true;
+    ReferenceList refs;
+    visitor_find_references(
+        &doc->analysis,
+        (size_t)line->valueint,
+        (size_t)character->valueint,
+        include_declaration,
+        &refs
+    );
+
+    for (size_t i = 0; i < refs.count; i++) {
+        const SymbolRef *r = &refs.items[i];
+        cJSON *loc = cJSON_CreateObject();
+        cJSON_AddStringToObject(loc, "uri", doc->uri);
+        cJSON_AddItemToObject(loc, "range", make_range(r->line, r->column, r->line, r->column + r->length));
+        cJSON_AddItemToArray(arr, loc);
+    }
+
+    visitor_free_references(&refs);
+    send_json(make_response(id, arr));
 }
 
 static void handle_hover(const cJSON *id, const cJSON *params) {
@@ -364,6 +404,8 @@ bool rpc_handle_message(const char *raw_json) {
         handle_document_symbol(id_item, params_item);
     } else if (strcmp(method, "textDocument/definition") == 0) {
         handle_definition(id_item, params_item);
+    } else if (strcmp(method, "textDocument/references") == 0) {
+        handle_references(id_item, params_item);
     } else if (strcmp(method, "textDocument/hover") == 0) {
         handle_hover(id_item, params_item);
     } else if (strcmp(method, "textDocument/completion") == 0) {

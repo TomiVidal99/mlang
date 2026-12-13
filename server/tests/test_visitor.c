@@ -88,9 +88,39 @@ static void test_semantic_diagnostics(void) {
     parser_free(&p);
 }
 
+static void test_find_references(void) {
+    const char *code =
+        "function y = scale_vec(x)\n"
+        "  y = x * 2;\n"
+        "  y = y + x;\n"
+        "end\n";
+
+    Parser p;
+    parser_init(&p, code);
+    ASTNode *prog = parser_parse(&p);
+
+    AnalysisResult res;
+    visitor_analyze(&res, &p, prog);
+
+    ReferenceList all_refs;
+    visitor_find_references(&res, 0, 23, true, &all_refs);
+    ASSERT_TRUE(all_refs.count == 3, "Expected 3 references to 'x' including declaration");
+    visitor_free_references(&all_refs);
+
+    ReferenceList usage_refs;
+    visitor_find_references(&res, 1, 6, false, &usage_refs);
+    ASSERT_TRUE(usage_refs.count == 2, "Expected 2 usage references to 'x' excluding declaration");
+    visitor_free_references(&usage_refs);
+
+    visitor_free(&res);
+    ast_free(prog);
+    parser_free(&p);
+}
+
 int main(void) {
     test_symbols_and_goto_definition();
     test_semantic_diagnostics();
+    test_find_references();
     printf("PASS: test_visitor\n");
     return 0;
 }

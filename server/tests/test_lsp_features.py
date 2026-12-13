@@ -29,7 +29,7 @@ def read_rpc(proc):
 
 
 class TestLspFeatures(unittest.TestCase):
-    def test_diagnostics_definition_hover_and_completion(self):
+    def test_diagnostics_definition_hover_completion_and_references(self):
         proc = subprocess.Popen(
             [SERVER_BIN],
             stdin=subprocess.PIPE,
@@ -40,6 +40,7 @@ class TestLspFeatures(unittest.TestCase):
             send_rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             init_resp = read_rpc(proc)
             self.assertIn("completionProvider", init_resp["result"]["capabilities"])
+            self.assertIn("referencesProvider", init_resp["result"]["capabilities"])
 
             uri = "file:///tmp/demo.m"
             code = (
@@ -91,6 +92,41 @@ class TestLspFeatures(unittest.TestCase):
             self.assertNotIn("local_val", other_labels)
             self.assertIn("gain", other_labels)
             self.assertIn("zeros", other_labels)
+
+            send_rpc(
+                proc,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "textDocument/references",
+                    "params": {
+                        "textDocument": {"uri": uri},
+                        "position": {"line": 0, "character": 21},
+                        "context": {"includeDeclaration": True},
+                    },
+                },
+            )
+            refs_resp = read_rpc(proc)
+            self.assertEqual(len(refs_resp["result"]), 2)
+            self.assertEqual(refs_resp["result"][0]["range"]["start"], {"line": 0, "character": 21})
+            self.assertEqual(refs_resp["result"][1]["range"]["start"], {"line": 1, "character": 18})
+
+            send_rpc(
+                proc,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "textDocument/references",
+                    "params": {
+                        "textDocument": {"uri": uri},
+                        "position": {"line": 0, "character": 21},
+                        "context": {"includeDeclaration": False},
+                    },
+                },
+            )
+            usage_only = read_rpc(proc)
+            self.assertEqual(len(usage_only["result"]), 1)
+            self.assertEqual(usage_only["result"][0]["range"]["start"], {"line": 1, "character": 18})
 
             send_rpc(proc, {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None})
             read_rpc(proc)

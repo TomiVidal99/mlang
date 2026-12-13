@@ -60,6 +60,12 @@ typedef struct {
 } SymbolRef;
 
 typedef struct {
+    SymbolRef *items;
+    size_t count;
+    size_t capacity;
+} ReferenceList;
+
+typedef struct {
     DiagnosticSeverity severity;
     char *message;
     size_t line;
@@ -84,6 +90,8 @@ typedef struct {
 
 void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *root);
 const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, size_t column);
+void visitor_find_references(const AnalysisResult *res, size_t line, size_t column, bool include_declaration, ReferenceList *out);
+void visitor_free_references(ReferenceList *list);
 void visitor_get_completions(const AnalysisResult *res, const char *src, size_t line, size_t column, CompletionList *out);
 void visitor_free_completions(CompletionList *list);
 void visitor_free(AnalysisResult *res);

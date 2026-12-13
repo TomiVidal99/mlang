@@ -1,6 +1,0 @@
-# compile
-npm run compile
-# test watch
-npm run test-watch
-# test
-npm run test

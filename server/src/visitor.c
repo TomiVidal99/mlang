@@ -542,6 +542,45 @@ const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, si
     return NULL;
 }
 
+void visitor_find_references(const AnalysisResult *res, size_t line, size_t column, bool include_declaration, ReferenceList *out) {
+    memset(out, 0, sizeof(ReferenceList));
+    if (!res) return;
+
+    int target_sym = -1;
+    for (size_t i = 0; i < res->ref_count; i++) {
+        const SymbolRef *ref = &res->refs[i];
+        if (ref->line == line && column >= ref->column && column <= ref->column + ref->length) {
+            target_sym = ref->symbol_index;
+            break;
+        }
+    }
+
+    if (target_sym < 0 || (size_t)target_sym >= res->symbol_count) {
+        return;
+    }
+
+    for (size_t i = 0; i < res->ref_count; i++) {
+        const SymbolRef *ref = &res->refs[i];
+        if (ref->symbol_index != target_sym) continue;
+        if (!include_declaration && ref->is_definition) continue;
+
+        if (out->count >= out->capacity) {
+            size_t new_cap = out->capacity == 0 ? 8 : out->capacity * 2;
+            SymbolRef *new_items = realloc(out->items, new_cap * sizeof(SymbolRef));
+            if (!new_items) return;
+            out->items = new_items;
+            out->capacity = new_cap;
+        }
+        out->items[out->count++] = *ref;
+    }
+}
+
+void visitor_free_references(ReferenceList *list) {
+    if (!list) return;
+    free(list->items);
+    memset(list, 0, sizeof(ReferenceList));
+}
+
 static void extract_prefix(const char *src, size_t line, size_t column, char *out_buf, size_t buf_size) {
     out_buf[0] = '\0';
     if (!src || buf_size == 0) return;
