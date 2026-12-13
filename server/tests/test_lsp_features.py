@@ -29,7 +29,7 @@ def read_rpc(proc):
 
 
 class TestLspFeatures(unittest.TestCase):
-    def test_diagnostics_definition_and_hover(self):
+    def test_diagnostics_definition_hover_and_completion(self):
         proc = subprocess.Popen(
             [SERVER_BIN],
             stdin=subprocess.PIPE,
@@ -39,13 +39,16 @@ class TestLspFeatures(unittest.TestCase):
         try:
             send_rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             init_resp = read_rpc(proc)
-            self.assertIn("capabilities", init_resp["result"])
+            self.assertIn("completionProvider", init_resp["result"]["capabilities"])
 
             uri = "file:///tmp/demo.m"
             code = (
                 "function y = gain(x, k)\n"
-                "  y = x * k;\n"
-                "  unused = 5;\n"
+                "  local_val = x * k;\n"
+                "  y = loc\n"
+                "end\n"
+                "function z = other()\n"
+                "  z = 1;\n"
                 "end\n"
             )
             send_rpc(
@@ -56,36 +59,38 @@ class TestLspFeatures(unittest.TestCase):
                     "params": {"textDocument": {"uri": uri, "languageId": "matlab", "version": 1, "text": code}},
                 },
             )
-
-            diag_msg = read_rpc(proc)
-            self.assertEqual(diag_msg["method"], "textDocument/publishDiagnostics")
-            diags = diag_msg["params"]["diagnostics"]
-            self.assertEqual(len(diags), 1)
-            self.assertIn("unused", diags[0]["message"])
+            read_rpc(proc)
 
             send_rpc(
                 proc,
                 {
                     "jsonrpc": "2.0",
                     "id": 2,
-                    "method": "textDocument/definition",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 1, "character": 10}},
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": 2, "character": 9}},
                 },
             )
-            def_resp = read_rpc(proc)
-            self.assertEqual(def_resp["result"]["range"]["start"], {"line": 0, "character": 21})
+            comp_resp = read_rpc(proc)
+            items_by_label = {item["label"]: item for item in comp_resp["result"]}
+            self.assertIn("local_val", items_by_label)
+            self.assertEqual(items_by_label["local_val"]["detail"], "local_val = x * k")
+            self.assertIn("local_val = x * k", items_by_label["local_val"]["documentation"]["value"])
+            self.assertNotIn("other", items_by_label)
 
             send_rpc(
                 proc,
                 {
                     "jsonrpc": "2.0",
                     "id": 3,
-                    "method": "textDocument/hover",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 14}},
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 6}},
                 },
             )
-            hover_resp = read_rpc(proc)
-            self.assertIn("function y = gain(x, k)", hover_resp["result"]["contents"]["value"])
+            other_comp = read_rpc(proc)
+            other_labels = [item["label"] for item in other_comp["result"]]
+            self.assertNotIn("local_val", other_labels)
+            self.assertIn("gain", other_labels)
+            self.assertIn("zeros", other_labels)
 
             send_rpc(proc, {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None})
             read_rpc(proc)

@@ -1,4 +1,5 @@
 #include "visitor.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,27 @@ typedef struct {
     int loop_depth;
 } Visitor;
 
+static const char *BUILTINS[] = {
+    "nargin", "nargout", "varargin", "varargout",
+    "pi", "inf", "Inf", "nan", "NaN", "eps", "i", "j", "true", "false",
+    "zeros", "ones", "eye", "rand", "randn", "linspace", "logspace", "meshgrid",
+    "size", "length", "numel", "ndims", "reshape", "transpose", "ctranspose",
+    "sum", "mean", "std", "var", "min", "max", "abs", "sqrt", "exp", "log", "log10",
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+    "svd", "eig", "inv", "pinv", "det", "rank", "norm", "qr", "lu", "chol",
+    "fft", "ifft", "conv", "filter",
+    "disp", "fprintf", "sprintf", "error", "warning", "assert",
+    "plot", "figure", "hold", "grid", "xlabel", "ylabel", "title", "legend", "subplot",
+    "fopen", "fclose", "fread", "fwrite", "load", "save", "exist", "isempty", "isnan", "isinf"
+};
+
+static const char *KEYWORDS[] = {
+    "function", "end", "if", "elseif", "else", "for", "while",
+    "switch", "case", "otherwise", "try", "catch", "return",
+    "break", "continue", "global", "persistent", "classdef",
+    "properties", "methods", "events", "endif", "endfor", "endwhile", "endfunction"
+};
+
 static char *str_dup(const char *s) {
     if (!s) return NULL;
     size_t len = strlen(s);
@@ -25,19 +47,6 @@ static char *str_dup(const char *s) {
 }
 
 static bool is_builtin_identifier(const char *name) {
-    static const char *BUILTINS[] = {
-        "nargin", "nargout", "varargin", "varargout",
-        "pi", "inf", "Inf", "nan", "NaN", "eps", "i", "j", "true", "false",
-        "zeros", "ones", "eye", "rand", "randn", "linspace", "logspace", "meshgrid",
-        "size", "length", "numel", "ndims", "reshape", "transpose", "ctranspose",
-        "sum", "mean", "std", "var", "min", "max", "abs", "sqrt", "exp", "log", "log10",
-        "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-        "svd", "eig", "inv", "pinv", "det", "rank", "norm", "qr", "lu", "chol",
-        "fft", "ifft", "conv", "filter",
-        "disp", "fprintf", "sprintf", "error", "warning", "assert",
-        "plot", "figure", "hold", "grid", "xlabel", "ylabel", "title", "legend", "subplot",
-        "fopen", "fclose", "fread", "fwrite", "load", "save", "exist", "isempty", "isnan", "isinf"
-    };
     size_t count = sizeof(BUILTINS) / sizeof(BUILTINS[0]);
     for (size_t i = 0; i < count; i++) {
         if (strcmp(name, BUILTINS[i]) == 0) {
@@ -45,6 +54,114 @@ static bool is_builtin_identifier(const char *name) {
         }
     }
     return false;
+}
+
+static const char *op_symbol(TokenType op) {
+    switch (op) {
+        case TOKEN_PLUS: return "+";
+        case TOKEN_MINUS: return "-";
+        case TOKEN_STAR: return "*";
+        case TOKEN_DOT_STAR: return ".*";
+        case TOKEN_SLASH: return "/";
+        case TOKEN_DOT_SLASH: return "./";
+        case TOKEN_BACKSLASH: return "\\";
+        case TOKEN_DOT_BACKSLASH: return ".\\";
+        case TOKEN_CARET: return "^";
+        case TOKEN_DOT_CARET: return ".^";
+        case TOKEN_EQ: return "==";
+        case TOKEN_NEQ: return "~=";
+        case TOKEN_LT: return "<";
+        case TOKEN_LTE: return "<=";
+        case TOKEN_GT: return ">";
+        case TOKEN_GTE: return ">=";
+        case TOKEN_AND: return "&";
+        case TOKEN_AND_AND: return "&&";
+        case TOKEN_OR: return "|";
+        case TOKEN_OR_OR: return "||";
+        case TOKEN_NOT: return "~";
+        case TOKEN_COLON: return ":";
+        default: return "?";
+    }
+}
+
+static void format_expr_buf(const ASTNode *node, char *buf, size_t cap, size_t *off) {
+    if (!node || *off + 1 >= cap) return;
+
+    switch (node->type) {
+        case AST_NUMBER:
+        case AST_STRING:
+            *off += (size_t)snprintf(buf + *off, cap - *off, "%s", node->data.literal.raw);
+            break;
+        case AST_IDENTIFIER:
+            *off += (size_t)snprintf(buf + *off, cap - *off, "%s", node->data.ident.name);
+            break;
+        case AST_UNARY:
+            *off += (size_t)snprintf(buf + *off, cap - *off, "%s", op_symbol(node->data.unary.op));
+            format_expr_buf(node->data.unary.operand, buf, cap, off);
+            break;
+        case AST_POSTFIX:
+            format_expr_buf(node->data.postfix.operand, buf, cap, off);
+            *off += (size_t)snprintf(buf + *off, cap - *off, "'");
+            break;
+        case AST_BINARY:
+            format_expr_buf(node->data.binary.left, buf, cap, off);
+            if (node->data.binary.op == TOKEN_COLON) {
+                *off += (size_t)snprintf(buf + *off, cap - *off, ":");
+            } else {
+                *off += (size_t)snprintf(buf + *off, cap - *off, " %s ", op_symbol(node->data.binary.op));
+            }
+            format_expr_buf(node->data.binary.right, buf, cap, off);
+            break;
+        case AST_CALL:
+            format_expr_buf(node->data.call.callee, buf, cap, off);
+            *off += (size_t)snprintf(buf + *off, cap - *off, "(");
+            for (size_t i = 0; i < node->data.call.args.count; i++) {
+                format_expr_buf(node->data.call.args.items[i], buf, cap, off);
+                if (i + 1 < node->data.call.args.count) {
+                    *off += (size_t)snprintf(buf + *off, cap - *off, ", ");
+                }
+            }
+            *off += (size_t)snprintf(buf + *off, cap - *off, ")");
+            break;
+        case AST_MEMBER:
+            format_expr_buf(node->data.member.object, buf, cap, off);
+            *off += (size_t)snprintf(buf + *off, cap - *off, ".%s", node->data.member.field);
+            break;
+        case AST_MATRIX:
+        case AST_CELL: {
+            char open_ch = node->type == AST_MATRIX ? '[' : '{';
+            char close_ch = node->type == AST_MATRIX ? ']' : '}';
+            *off += (size_t)snprintf(buf + *off, cap - *off, "%c", open_ch);
+            for (size_t r = 0; r < node->data.container.rows.count; r++) {
+                const ASTNode *row = node->data.container.rows.items[r];
+                for (size_t c = 0; c < row->data.block.stmts.count; c++) {
+                    format_expr_buf(row->data.block.stmts.items[c], buf, cap, off);
+                    if (c + 1 < row->data.block.stmts.count) {
+                        *off += (size_t)snprintf(buf + *off, cap - *off, ", ");
+                    }
+                }
+                if (r + 1 < node->data.container.rows.count) {
+                    *off += (size_t)snprintf(buf + *off, cap - *off, "; ");
+                }
+            }
+            *off += (size_t)snprintf(buf + *off, cap - *off, "%c", close_ch);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+static char *format_assignment_detail(const char *name, const ASTNode *rhs) {
+    if (!rhs) return str_dup("variable");
+    char expr_buf[256] = {0};
+    size_t off = 0;
+    format_expr_buf(rhs, expr_buf, sizeof(expr_buf), &off);
+    if (expr_buf[0] == '\0') return str_dup("variable");
+
+    char full[320];
+    snprintf(full, sizeof(full), "%s = %s", name, expr_buf);
+    return str_dup(full);
 }
 
 static void add_diagnostic(AnalysisResult *res, DiagnosticSeverity sev, const char *msg,
@@ -160,6 +277,7 @@ static void visit_list(Visitor *v, const ASTNodeList *list) {
 }
 
 static void visit_function(Visitor *v, const ASTNode *fn) {
+    int fn_scope_id = v->next_scope_id++;
     char *sig = build_function_signature(fn);
     int fn_sym = add_symbol(
         v->res,
@@ -177,7 +295,7 @@ static void visit_function(Visitor *v, const ASTNode *fn) {
     add_ref(v->res, fn_sym, fn->data.func.name_line, fn->data.func.name_col,
             strlen(fn->data.func.name), true);
 
-    Scope fn_scope = {v->next_scope_id++, v->current_scope};
+    Scope fn_scope = {fn_scope_id, v->current_scope};
     Scope *prev_scope = v->current_scope;
     v->current_scope = &fn_scope;
 
@@ -205,7 +323,7 @@ static void visit_function(Visitor *v, const ASTNode *fn) {
     v->current_scope = prev_scope;
 }
 
-static void visit_assign_target(Visitor *v, const ASTNode *target) {
+static void visit_assign_target(Visitor *v, const ASTNode *target, const ASTNode *rhs, bool is_multi_target) {
     if (!target) return;
 
     if (target->type == AST_IDENTIFIER) {
@@ -213,21 +331,29 @@ static void visit_assign_target(Visitor *v, const ASTNode *target) {
         if (strcmp(name, "~") == 0) return;
 
         int sym_idx = lookup_symbol(v, name);
+        char *detail = is_multi_target ? str_dup("variable") : format_assignment_detail(name, rhs);
+
         if (sym_idx < 0) {
             sym_idx = add_symbol(
-                v->res, name, "variable", SYMBOL_VARIABLE,
+                v->res, name, detail, SYMBOL_VARIABLE,
                 v->current_scope->id, target->line, target->column,
                 target->end_line, target->end_column, false
             );
             add_ref(v->res, sym_idx, target->line, target->column, strlen(name), true);
         } else {
+            if (!is_multi_target && detail && strcmp(detail, "variable") != 0 &&
+                v->res->symbols[sym_idx].kind != SYMBOL_PARAM) {
+                free(v->res->symbols[sym_idx].detail);
+                v->res->symbols[sym_idx].detail = str_dup(detail);
+            }
             add_ref(v->res, sym_idx, target->line, target->column, strlen(name), false);
         }
+        free(detail);
     } else if (target->type == AST_CALL) {
-        visit_assign_target(v, target->data.call.callee);
+        visit_assign_target(v, target->data.call.callee, NULL, true);
         visit_list(v, &target->data.call.args);
     } else if (target->type == AST_MEMBER) {
-        visit_assign_target(v, target->data.member.object);
+        visit_assign_target(v, target->data.member.object, NULL, true);
     } else {
         visit_node(v, target);
     }
@@ -249,12 +375,14 @@ static void visit_node(Visitor *v, const ASTNode *node) {
             visit_list(v, &node->data.block.stmts);
             break;
 
-        case AST_ASSIGN:
+        case AST_ASSIGN: {
             visit_node(v, node->data.assign.value);
+            bool is_multi = node->data.assign.targets.count > 1;
             for (size_t i = 0; i < node->data.assign.targets.count; i++) {
-                visit_assign_target(v, node->data.assign.targets.items[i]);
+                visit_assign_target(v, node->data.assign.targets.items[i], node->data.assign.value, is_multi);
             }
             break;
+        }
 
         case AST_EXPR_STMT:
             visit_node(v, node->data.expr_stmt.expr);
@@ -270,10 +398,11 @@ static void visit_node(Visitor *v, const ASTNode *node) {
             const char *var = node->data.for_stmt.var_name;
             visit_node(v, node->data.for_stmt.iter);
             if (var) {
+                char *detail = format_assignment_detail(var, node->data.for_stmt.iter);
                 int sym_idx = lookup_symbol(v, var);
                 if (sym_idx < 0) {
                     sym_idx = add_symbol(
-                        v->res, var, "loop variable", SYMBOL_VARIABLE,
+                        v->res, var, detail, SYMBOL_VARIABLE,
                         v->current_scope->id, node->line, node->column + 4,
                         node->line, node->column + 4 + strlen(var), false
                     );
@@ -281,6 +410,7 @@ static void visit_node(Visitor *v, const ASTNode *node) {
                 } else {
                     add_ref(v->res, sym_idx, node->line, node->column + 4, strlen(var), false);
                 }
+                free(detail);
             }
             v->loop_depth++;
             visit_node(v, node->data.for_stmt.body);
@@ -410,6 +540,133 @@ const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, si
         }
     }
     return NULL;
+}
+
+static void extract_prefix(const char *src, size_t line, size_t column, char *out_buf, size_t buf_size) {
+    out_buf[0] = '\0';
+    if (!src || buf_size == 0) return;
+
+    size_t cur_line = 0;
+    size_t idx = 0;
+    while (src[idx] != '\0' && cur_line < line) {
+        if (src[idx] == '\n') cur_line++;
+        idx++;
+    }
+
+    size_t line_start = idx;
+    size_t cur_col = 0;
+    while (src[idx] != '\0' && src[idx] != '\n' && cur_col < column) {
+        idx++;
+        cur_col++;
+    }
+
+    size_t word_end = idx;
+    size_t word_start = word_end;
+    while (word_start > line_start) {
+        unsigned char c = (unsigned char)src[word_start - 1];
+        if (isalnum(c) || c == '_') {
+            word_start--;
+        } else {
+            break;
+        }
+    }
+
+    size_t len = word_end - word_start;
+    if (len >= buf_size) len = buf_size - 1;
+    memcpy(out_buf, src + word_start, len);
+    out_buf[len] = '\0';
+}
+
+static int find_active_scope(const AnalysisResult *res, size_t line) {
+    int fn_ordinal = 0;
+    for (size_t i = 0; i < res->symbol_count; i++) {
+        const Symbol *sym = &res->symbols[i];
+        if (sym->kind == SYMBOL_FUNCTION) {
+            fn_ordinal++;
+            if (line >= sym->line && line <= sym->end_line) {
+                return fn_ordinal;
+            }
+        }
+    }
+    return 0;
+}
+
+static bool has_completion(const CompletionList *list, const char *label) {
+    for (size_t i = 0; i < list->count; i++) {
+        if (strcmp(list->items[i].label, label) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void add_completion(CompletionList *list, const char *label, const char *detail, const char *doc, CompletionKind kind) {
+    if (has_completion(list, label)) return;
+    if (list->count >= list->capacity) {
+        size_t new_cap = list->capacity == 0 ? 32 : list->capacity * 2;
+        CompletionItem *new_items = realloc(list->items, new_cap * sizeof(CompletionItem));
+        if (!new_items) return;
+        list->items = new_items;
+        list->capacity = new_cap;
+    }
+    CompletionItem *item = &list->items[list->count++];
+    item->label = str_dup(label);
+    item->detail = str_dup(detail ? detail : "");
+    item->documentation = doc ? str_dup(doc) : NULL;
+    item->kind = kind;
+}
+
+void visitor_get_completions(const AnalysisResult *res, const char *src, size_t line, size_t column, CompletionList *out) {
+    memset(out, 0, sizeof(CompletionList));
+
+    char prefix[128];
+    extract_prefix(src, line, column, prefix, sizeof(prefix));
+    size_t prefix_len = strlen(prefix);
+
+    int active_scope = res ? find_active_scope(res, line) : 0;
+
+    if (res) {
+        for (size_t i = 0; i < res->symbol_count; i++) {
+            const Symbol *sym = &res->symbols[i];
+            bool visible = (sym->kind == SYMBOL_FUNCTION) ||
+                           (sym->scope_id == 0) ||
+                           (sym->scope_id == active_scope);
+            if (!visible) continue;
+            if (prefix_len > 0 && strncmp(sym->name, prefix, prefix_len) != 0) continue;
+
+            CompletionKind kind = (sym->kind == SYMBOL_FUNCTION) ? COMPLETION_FUNCTION : COMPLETION_VARIABLE;
+            char doc_buf[640] = {0};
+            const char *doc_ptr = NULL;
+            if (sym->detail && sym->detail[0] != '\0') {
+                snprintf(doc_buf, sizeof(doc_buf), "```matlab\n%s\n```", sym->detail);
+                doc_ptr = doc_buf;
+            }
+            add_completion(out, sym->name, sym->detail, doc_ptr, kind);
+        }
+    }
+
+    size_t kw_count = sizeof(KEYWORDS) / sizeof(KEYWORDS[0]);
+    for (size_t i = 0; i < kw_count; i++) {
+        if (prefix_len > 0 && strncmp(KEYWORDS[i], prefix, prefix_len) != 0) continue;
+        add_completion(out, KEYWORDS[i], "keyword", NULL, COMPLETION_KEYWORD);
+    }
+
+    size_t bi_count = sizeof(BUILTINS) / sizeof(BUILTINS[0]);
+    for (size_t i = 0; i < bi_count; i++) {
+        if (prefix_len > 0 && strncmp(BUILTINS[i], prefix, prefix_len) != 0) continue;
+        add_completion(out, BUILTINS[i], "built-in", NULL, COMPLETION_FUNCTION);
+    }
+}
+
+void visitor_free_completions(CompletionList *list) {
+    if (!list) return;
+    for (size_t i = 0; i < list->count; i++) {
+        free(list->items[i].label);
+        free(list->items[i].detail);
+        free(list->items[i].documentation);
+    }
+    free(list->items);
+    memset(list, 0, sizeof(CompletionList));
 }
 
 void visitor_free(AnalysisResult *res) {

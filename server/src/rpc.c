@@ -123,12 +123,12 @@ static cJSON *make_range(size_t line, size_t col, size_t end_line, size_t end_co
 
 static void publish_diagnostics(const Document *doc) {
     cJSON *notif = cJSON_CreateObject();
+    cJSON *params = cJSON_CreateObject();
+    cJSON *diags_arr = cJSON_CreateArray();
+
     cJSON_AddStringToObject(notif, "jsonrpc", "2.0");
     cJSON_AddStringToObject(notif, "method", "textDocument/publishDiagnostics");
-
-    cJSON *params = cJSON_CreateObject();
     cJSON_AddStringToObject(params, "uri", doc->uri);
-    cJSON *diags_arr = cJSON_CreateArray();
 
     if (doc->has_analysis) {
         for (size_t i = 0; i < doc->analysis.diagnostic_count; i++) {
@@ -150,12 +150,17 @@ static void publish_diagnostics(const Document *doc) {
 static void handle_initialize(const cJSON *id) {
     cJSON *result = cJSON_CreateObject();
     cJSON *caps = cJSON_CreateObject();
+    cJSON *comp_opts = cJSON_CreateObject();
+    cJSON *info = cJSON_CreateObject();
+
     cJSON_AddNumberToObject(caps, "textDocumentSync", 1);
     cJSON_AddBoolToObject(caps, "documentSymbolProvider", 1);
     cJSON_AddBoolToObject(caps, "definitionProvider", 1);
     cJSON_AddBoolToObject(caps, "hoverProvider", 1);
 
-    cJSON *info = cJSON_CreateObject();
+    cJSON_AddBoolToObject(comp_opts, "resolveProvider", 0);
+    cJSON_AddItemToObject(caps, "completionProvider", comp_opts);
+
     cJSON_AddStringToObject(info, "name", "mlang");
     cJSON_AddStringToObject(info, "version", "0.1.0");
 
@@ -280,6 +285,47 @@ static void handle_hover(const cJSON *id, const cJSON *params) {
     send_json(make_response(id, hover));
 }
 
+static void handle_completion(const cJSON *id, const cJSON *params) {
+    const cJSON *td = cJSON_GetObjectItemCaseSensitive(params, "textDocument");
+    const cJSON *uri = cJSON_GetObjectItemCaseSensitive(td, "uri");
+    const cJSON *pos = cJSON_GetObjectItemCaseSensitive(params, "position");
+    const cJSON *line = cJSON_GetObjectItemCaseSensitive(pos, "line");
+    const cJSON *character = cJSON_GetObjectItemCaseSensitive(pos, "character");
+
+    Document *doc = cJSON_IsString(uri) ? find_doc(uri->valuestring) : NULL;
+    size_t req_line = cJSON_IsNumber(line) ? (size_t)line->valueint : 0;
+    size_t req_col = cJSON_IsNumber(character) ? (size_t)character->valueint : 0;
+
+    CompletionList list;
+    visitor_get_completions(
+        (doc && doc->has_analysis) ? &doc->analysis : NULL,
+        doc ? doc->text : "",
+        req_line,
+        req_col,
+        &list
+    );
+
+    cJSON *arr = cJSON_CreateArray();
+    for (size_t i = 0; i < list.count; i++) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "label", list.items[i].label);
+        cJSON_AddStringToObject(item, "detail", list.items[i].detail);
+        cJSON_AddNumberToObject(item, "kind", (double)list.items[i].kind);
+
+        if (list.items[i].documentation) {
+            cJSON *doc_obj = cJSON_CreateObject();
+            cJSON_AddStringToObject(doc_obj, "kind", "markdown");
+            cJSON_AddStringToObject(doc_obj, "value", list.items[i].documentation);
+            cJSON_AddItemToObject(item, "documentation", doc_obj);
+        }
+
+        cJSON_AddItemToArray(arr, item);
+    }
+
+    visitor_free_completions(&list);
+    send_json(make_response(id, arr));
+}
+
 void rpc_init(void) {
     docs = NULL;
     doc_count = 0;
@@ -320,6 +366,8 @@ bool rpc_handle_message(const char *raw_json) {
         handle_definition(id_item, params_item);
     } else if (strcmp(method, "textDocument/hover") == 0) {
         handle_hover(id_item, params_item);
+    } else if (strcmp(method, "textDocument/completion") == 0) {
+        handle_completion(id_item, params_item);
     } else if (id_item) {
         send_json(make_response(id_item, cJSON_CreateNull()));
     }

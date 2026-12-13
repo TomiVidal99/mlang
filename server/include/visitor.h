@@ -19,6 +19,25 @@ typedef enum {
     DIAG_HINT = 4
 } DiagnosticSeverity;
 
+typedef enum {
+    COMPLETION_FUNCTION = 3,
+    COMPLETION_VARIABLE = 6,
+    COMPLETION_KEYWORD = 14
+} CompletionKind;
+
+typedef struct {
+    char *label;
+    char *detail;
+    char *documentation;
+    CompletionKind kind;
+} CompletionItem;
+
+typedef struct {
+    CompletionItem *items;
+    size_t count;
+    size_t capacity;
+} CompletionList;
+
 typedef struct {
     char *name;
     char *detail;
@@ -65,6 +84,8 @@ typedef struct {
 
 void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *root);
 const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, size_t column);
+void visitor_get_completions(const AnalysisResult *res, const char *src, size_t line, size_t column, CompletionList *out);
+void visitor_free_completions(CompletionList *list);
 void visitor_free(AnalysisResult *res);
 
 #endif
