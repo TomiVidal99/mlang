@@ -1,0 +1,70 @@
+#ifndef VISITOR_H
+#define VISITOR_H
+
+#include "parser.h"
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef enum {
+    SYMBOL_FUNCTION = 0,
+    SYMBOL_VARIABLE,
+    SYMBOL_PARAM,
+    SYMBOL_OUTPUT
+} SymbolKind;
+
+typedef enum {
+    DIAG_ERROR = 1,
+    DIAG_WARNING = 2,
+    DIAG_INFO = 3,
+    DIAG_HINT = 4
+} DiagnosticSeverity;
+
+typedef struct {
+    char *name;
+    char *detail;
+    SymbolKind kind;
+    int scope_id;
+    size_t line;
+    size_t column;
+    size_t end_line;
+    size_t end_column;
+    size_t ref_count;
+    bool is_output;
+} Symbol;
+
+typedef struct {
+    int symbol_index;
+    size_t line;
+    size_t column;
+    size_t length;
+    bool is_definition;
+} SymbolRef;
+
+typedef struct {
+    DiagnosticSeverity severity;
+    char *message;
+    size_t line;
+    size_t column;
+    size_t end_line;
+    size_t end_column;
+} Diagnostic;
+
+typedef struct {
+    Symbol *symbols;
+    size_t symbol_count;
+    size_t symbol_capacity;
+
+    SymbolRef *refs;
+    size_t ref_count;
+    size_t ref_capacity;
+
+    Diagnostic *diagnostics;
+    size_t diagnostic_count;
+    size_t diagnostic_capacity;
+} AnalysisResult;
+
+void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *root);
+const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, size_t column);
+void visitor_free(AnalysisResult *res);
+
+#endif
