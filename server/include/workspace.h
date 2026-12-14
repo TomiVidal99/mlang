@@ -44,6 +44,7 @@ typedef struct {
     size_t end_line;
     size_t end_column;
     char *detail;
+    char *doc;
 } WorkspaceLocation;
 
 typedef struct {

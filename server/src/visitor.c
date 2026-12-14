@@ -11,6 +11,7 @@ typedef struct Scope {
 
 typedef struct {
     AnalysisResult *res;
+    const Parser *parser;
     Scope *current_scope;
     int next_scope_id;
     int loop_depth;
@@ -182,8 +183,9 @@ static void add_diagnostic(AnalysisResult *res, DiagnosticSeverity sev, const ch
     d->end_column = end_col;
 }
 
-static int add_symbol(AnalysisResult *res, const char *name, const char *detail, SymbolKind kind,
-                      int scope_id, size_t line, size_t col, size_t end_line, size_t end_col, bool is_output) {
+static int add_symbol(AnalysisResult *res, const char *name, const char *detail, const char *doc,
+                      SymbolKind kind, int scope_id, size_t line, size_t col,
+                      size_t end_line, size_t end_col, bool is_output) {
     if (res->symbol_count >= res->symbol_capacity) {
         size_t new_cap = res->symbol_capacity == 0 ? 16 : res->symbol_capacity * 2;
         Symbol *new_syms = realloc(res->symbols, new_cap * sizeof(Symbol));
@@ -195,6 +197,7 @@ static int add_symbol(AnalysisResult *res, const char *name, const char *detail,
     Symbol *sym = &res->symbols[idx];
     sym->name = str_dup(name);
     sym->detail = str_dup(detail ? detail : "");
+    sym->doc = doc ? str_dup(doc) : NULL;
     sym->kind = kind;
     sym->scope_id = scope_id;
     sym->line = line;
@@ -276,13 +279,164 @@ static void visit_list(Visitor *v, const ASTNodeList *list) {
     }
 }
 
+static void doc_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+    if (!s || n == 0) return;
+    if (*len + n + 1 > *cap) {
+        size_t new_cap = *cap == 0 ? 128 : *cap * 2;
+        while (new_cap < *len + n + 1) new_cap *= 2;
+        char *new_buf = realloc(*buf, new_cap);
+        if (!new_buf) return;
+        *buf = new_buf;
+        *cap = new_cap;
+    }
+    memcpy(*buf + *len, s, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+}
+
+static void doc_append_line(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) {
+        n--;
+    }
+    if (*len > 0) {
+        doc_append(buf, len, cap, "\n", 1);
+    }
+    if (n > 0) {
+        doc_append(buf, len, cap, s, n);
+    }
+}
+
+static void append_cleaned_comment(char **buf, size_t *len, size_t *cap, const CommentToken *c) {
+    if (!c || !c->start || c->length == 0) return;
+    const char *s = c->start;
+    size_t n = c->length;
+
+    bool is_block = false;
+    if (n >= 2 && s[0] == '%' && s[1] == '{') {
+        size_t k = 2;
+        while (k < n && (s[k] == ' ' || s[k] == '\t')) k++;
+        if (k == n || s[k] == '\n' || s[k] == '\r') {
+            is_block = true;
+        }
+    }
+
+    if (is_block) {
+        size_t start = 2;
+        while (start < n && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r')) start++;
+        if (start < n && s[start] == '\n') start++;
+
+        size_t end = n;
+        if (end >= start + 2 && s[end - 2] == '%' && s[end - 1] == '}') {
+            end -= 2;
+            while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+            if (end > start && s[end - 1] == '\n') end--;
+            if (end > start && s[end - 1] == '\r') end--;
+        }
+
+        size_t min_indent = (size_t)-1;
+        size_t pos = start;
+        while (pos < end) {
+            size_t line_end = pos;
+            while (line_end < end && s[line_end] != '\n') line_end++;
+            size_t trimmed_end = line_end;
+            while (trimmed_end > pos && (s[trimmed_end - 1] == ' ' || s[trimmed_end - 1] == '\t' || s[trimmed_end - 1] == '\r')) {
+                trimmed_end--;
+            }
+            if (trimmed_end > pos) {
+                size_t indent = 0;
+                while (pos + indent < trimmed_end && (s[pos + indent] == ' ' || s[pos + indent] == '\t')) {
+                    indent++;
+                }
+                if (indent < min_indent) min_indent = indent;
+            }
+            pos = line_end + 1;
+        }
+        if (min_indent == (size_t)-1) min_indent = 0;
+
+        pos = start;
+        while (pos < end) {
+            size_t line_end = pos;
+            while (line_end < end && s[line_end] != '\n') line_end++;
+            size_t line_len = line_end - pos;
+            size_t skip = min_indent < line_len ? min_indent : line_len;
+            doc_append_line(buf, len, cap, s + pos + skip, line_len - skip);
+            pos = line_end + 1;
+        }
+        return;
+    }
+
+    size_t skip = 0;
+    if (s[0] == '%') {
+        while (skip < n && s[skip] == '%') skip++;
+    } else if (s[0] == '#') {
+        while (skip < n && s[skip] == '#') skip++;
+    }
+    if (skip < n && (s[skip] == ' ' || s[skip] == '\t')) {
+        skip++;
+    }
+    doc_append_line(buf, len, cap, s + skip, n - skip);
+}
+
+static char *extract_function_doc(const Visitor *v, const ASTNode *fn) {
+    if (!v || !v->parser || v->parser->comment_count == 0 || !fn) return NULL;
+    const CommentToken *comments = v->parser->comments;
+    size_t count = v->parser->comment_count;
+
+    char *buf = NULL;
+    size_t len = 0;
+    size_t cap = 0;
+
+    if (fn->line > 0) {
+        size_t top_end = count;
+        size_t top_start = count;
+        size_t expected_end = fn->line - 1;
+
+        for (size_t i = count; i > 0; i--) {
+            const CommentToken *c = &comments[i - 1];
+            if (c->end_line > expected_end) continue;
+            if (c->end_line < expected_end || !c->standalone) break;
+            if (top_end == count) top_end = i;
+            top_start = i - 1;
+            if (c->line == 0) break;
+            expected_end = c->line - 1;
+        }
+
+        for (size_t i = top_start; i < top_end; i++) {
+            append_cleaned_comment(&buf, &len, &cap, &comments[i]);
+        }
+    }
+
+    size_t expected_start = fn->data.func.header_end_line + 1;
+    size_t limit_line = fn->end_line;
+    if (fn->data.func.body && fn->data.func.body->data.block.stmts.count > 0) {
+        limit_line = fn->data.func.body->data.block.stmts.items[0]->line;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        const CommentToken *c = &comments[i];
+        if (c->line < expected_start) continue;
+        if (c->line > expected_start || !c->standalone) break;
+        if (c->end_line >= limit_line) break;
+        append_cleaned_comment(&buf, &len, &cap, c);
+        expected_start = c->end_line + 1;
+    }
+
+    if (len == 0) {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
 static void visit_function(Visitor *v, const ASTNode *fn) {
     int fn_scope_id = v->next_scope_id++;
     char *sig = build_function_signature(fn);
+    char *doc = extract_function_doc(v, fn);
     int fn_sym = add_symbol(
         v->res,
         fn->data.func.name,
         sig,
+        doc,
         SYMBOL_FUNCTION,
         v->current_scope->id,
         fn->data.func.name_line,
@@ -292,6 +446,7 @@ static void visit_function(Visitor *v, const ASTNode *fn) {
         false
     );
     free(sig);
+    free(doc);
     add_ref(v->res, fn_sym, fn->data.func.name_line, fn->data.func.name_col,
             strlen(fn->data.func.name), true);
 
@@ -303,7 +458,7 @@ static void visit_function(Visitor *v, const ASTNode *fn) {
         ASTIdent *out = &fn->data.func.outputs[i];
         if (strcmp(out->name, "~") == 0) continue;
         int sym_idx = add_symbol(
-            v->res, out->name, "output variable", SYMBOL_OUTPUT,
+            v->res, out->name, "output variable", NULL, SYMBOL_OUTPUT,
             fn_scope.id, out->line, out->column, out->line, out->column + strlen(out->name), true
         );
         add_ref(v->res, sym_idx, out->line, out->column, strlen(out->name), true);
@@ -313,7 +468,7 @@ static void visit_function(Visitor *v, const ASTNode *fn) {
         ASTIdent *param = &fn->data.func.params[i];
         if (strcmp(param->name, "~") == 0) continue;
         int sym_idx = add_symbol(
-            v->res, param->name, "parameter", SYMBOL_PARAM,
+            v->res, param->name, "parameter", NULL, SYMBOL_PARAM,
             fn_scope.id, param->line, param->column, param->line, param->column + strlen(param->name), false
         );
         add_ref(v->res, sym_idx, param->line, param->column, strlen(param->name), true);
@@ -335,7 +490,7 @@ static void visit_assign_target(Visitor *v, const ASTNode *target, const ASTNode
 
         if (sym_idx < 0) {
             sym_idx = add_symbol(
-                v->res, name, detail, SYMBOL_VARIABLE,
+                v->res, name, detail, NULL, SYMBOL_VARIABLE,
                 v->current_scope->id, target->line, target->column,
                 target->end_line, target->end_column, false
             );
@@ -402,7 +557,7 @@ static void visit_node(Visitor *v, const ASTNode *node) {
                 int sym_idx = lookup_symbol(v, var);
                 if (sym_idx < 0) {
                     sym_idx = add_symbol(
-                        v->res, var, detail, SYMBOL_VARIABLE,
+                        v->res, var, detail, NULL, SYMBOL_VARIABLE,
                         v->current_scope->id, node->line, node->column + 4,
                         node->line, node->column + 4 + strlen(var), false
                     );
@@ -508,6 +663,7 @@ void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *r
     Scope root_scope = {0, NULL};
     Visitor v = {
         .res = res,
+        .parser = parser,
         .current_scope = &root_scope,
         .next_scope_id = 1,
         .loop_depth = 0,
@@ -655,15 +811,32 @@ static void add_completion(CompletionList *list, const char *label, const char *
     item->kind = kind;
 }
 
+char *visitor_format_markdown(const char *detail, const char *doc) {
+    bool has_detail = detail && detail[0] != '\0';
+    bool has_doc = doc && doc[0] != '\0';
+    if (!has_detail && !has_doc) return NULL;
+
+    size_t dlen = has_detail ? strlen(detail) : 0;
+    size_t clen = has_doc ? strlen(doc) : 0;
+    size_t total = (has_detail ? dlen + 16 : 0) + (has_doc ? clen + 4 : 0) + 1;
+    char *out = malloc(total);
+    if (!out) return NULL;
+
+    if (has_detail && has_doc) {
+        snprintf(out, total, "```matlab\n%s\n```\n\n%s", detail, doc);
+    } else if (has_detail) {
+        snprintf(out, total, "```matlab\n%s\n```", detail);
+    } else {
+        snprintf(out, total, "%s", doc);
+    }
+    return out;
+}
+
 static void add_symbol_completion(CompletionList *out, const Symbol *sym) {
     CompletionKind kind = (sym->kind == SYMBOL_FUNCTION) ? COMPLETION_FUNCTION : COMPLETION_VARIABLE;
-    char doc_buf[640] = {0};
-    const char *doc_ptr = NULL;
-    if (sym->detail && sym->detail[0] != '\0') {
-        snprintf(doc_buf, sizeof(doc_buf), "```matlab\n%s\n```", sym->detail);
-        doc_ptr = doc_buf;
-    }
-    add_completion(out, sym->name, sym->detail, doc_ptr, kind);
+    char *doc_str = visitor_format_markdown(sym->detail, sym->doc);
+    add_completion(out, sym->name, sym->detail, doc_str, kind);
+    free(doc_str);
 }
 
 void visitor_get_completions_with_external(const AnalysisResult *res, const char *src, size_t line, size_t column,
@@ -735,6 +908,7 @@ void visitor_free(AnalysisResult *res) {
     for (size_t i = 0; i < res->symbol_count; i++) {
         free(res->symbols[i].name);
         free(res->symbols[i].detail);
+        free(res->symbols[i].doc);
     }
     free(res->symbols);
 

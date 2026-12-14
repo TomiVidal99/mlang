@@ -117,10 +117,87 @@ static void test_find_references(void) {
     parser_free(&p);
 }
 
+static void test_function_doc_comments(void) {
+    const char *code =
+        "% Detached file header\n"
+        "\n"
+        "% Compute scaled output.\n"
+        "% Multi-line top doc.\n"
+        "function y = top_doc(x)\n"
+        "  y = x * 2;\n"
+        "end\n"
+        "\n"
+        "function y = below_doc(x)\n"
+        "% BELOW_DOC Help text below header.\n"
+        "%   Indented example line.\n"
+        "  y = x + 1;\n"
+        "end\n"
+        "\n"
+        "%{\n"
+        "  Block comment description.\n"
+        "  Second line.\n"
+        "%}\n"
+        "function y = block_doc(x)\n"
+        "  y = top_doc(x);\n"
+        "end\n"
+        "\n"
+        "z = 1; % trailing comment\n"
+        "function y = no_doc(x)\n"
+        "  y = x;\n"
+        "end\n";
+
+    Parser p;
+    parser_init(&p, code);
+    ASTNode *prog = parser_parse(&p);
+
+    AnalysisResult res;
+    visitor_analyze(&res, &p, prog);
+
+    const Symbol *top_fn = visitor_find_definition(&res, 4, 13);
+    ASSERT_TRUE(top_fn != NULL && top_fn->doc != NULL, "Expected doc for top_doc");
+    ASSERT_TRUE(strcmp(top_fn->doc, "Compute scaled output.\nMulti-line top doc.") == 0,
+                "top_doc comment text mismatch");
+    ASSERT_TRUE(strstr(top_fn->doc, "Detached file header") == NULL,
+                "Detached comment should not be included");
+
+    const Symbol *below_fn = visitor_find_definition(&res, 8, 13);
+    ASSERT_TRUE(below_fn != NULL && below_fn->doc != NULL, "Expected doc for below_doc");
+    ASSERT_TRUE(strcmp(below_fn->doc, "BELOW_DOC Help text below header.\n  Indented example line.") == 0,
+                "below_doc comment text mismatch");
+
+    const Symbol *block_fn = visitor_find_definition(&res, 18, 13);
+    ASSERT_TRUE(block_fn != NULL && block_fn->doc != NULL, "Expected doc for block_doc");
+    ASSERT_TRUE(strcmp(block_fn->doc, "Block comment description.\nSecond line.") == 0,
+                "block_doc comment text mismatch");
+
+    const Symbol *none_fn = visitor_find_definition(&res, 23, 13);
+    ASSERT_TRUE(none_fn != NULL && none_fn->doc == NULL,
+                "Trailing comment on previous code line must not attach to no_doc");
+
+    CompletionList comp;
+    visitor_get_completions(&res, code, 19, 9, &comp);
+    bool checked_top_comp = false;
+    for (size_t i = 0; i < comp.count; i++) {
+        if (strcmp(comp.items[i].label, "top_doc") == 0) {
+            checked_top_comp = true;
+            ASSERT_TRUE(comp.items[i].documentation != NULL &&
+                        strstr(comp.items[i].documentation, "Compute scaled output.") != NULL,
+                        "Completion documentation should include function comment");
+        }
+    }
+    ASSERT_TRUE(checked_top_comp, "top_doc should appear in completion");
+    visitor_free_completions(&comp);
+
+    visitor_free(&res);
+    ast_free(prog);
+    parser_free(&p);
+}
+
 int main(void) {
     test_symbols_and_goto_definition();
     test_semantic_diagnostics();
     test_find_references();
+    test_function_doc_comments();
     printf("PASS: test_visitor\n");
     return 0;
 }

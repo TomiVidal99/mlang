@@ -50,11 +50,43 @@ static ASTNode *alloc_node(ASTNodeType type, Token tok) {
   return node;
 }
 
+static void record_comment(Parser *p, Token tok, size_t end_line) {
+  bool standalone = true;
+  const char *src_base = p->tokenizer.src;
+  const char *cursor = tok.start;
+  while (cursor > src_base && cursor[-1] != '\n') {
+    cursor--;
+    if (*cursor != ' ' && *cursor != '\t') {
+      standalone = false;
+      break;
+    }
+  }
+
+  if (p->comment_count >= p->comment_capacity) {
+    size_t new_cap = p->comment_capacity == 0 ? 16 : p->comment_capacity * 2;
+    CommentToken *new_comments = realloc(p->comments, new_cap * sizeof(CommentToken));
+    if (!new_comments) return;
+    p->comments = new_comments;
+    p->comment_capacity = new_cap;
+  }
+
+  CommentToken *c = &p->comments[p->comment_count++];
+  c->start = tok.start;
+  c->length = tok.length;
+  c->line = tok.line;
+  c->end_line = end_line;
+  c->standalone = standalone;
+}
+
 static void advance_token(Parser *p) {
   p->previous = p->current;
   while (1) {
     p->current = tokenizer_next(&p->tokenizer);
-    if (p->current.type != TOKEN_COMMENT && p->current.type != TOKEN_ELLIPSIS) {
+    if (p->current.type == TOKEN_COMMENT) {
+      record_comment(p, p->current, p->tokenizer.line);
+      continue;
+    }
+    if (p->current.type != TOKEN_ELLIPSIS) {
       break;
     }
   }
@@ -435,6 +467,7 @@ static ASTNode *parse_function(Parser *p, Token fn_tok) {
     fn->data.func.params = parse_ident_list(p, TOKEN_RPAREN, &fn->data.func.param_count);
     consume(p, TOKEN_RPAREN, "Expected ')' after parameter list");
   }
+  fn->data.func.header_end_line = p->previous.line;
 
   TokenType terms[] = {TOKEN_END, TOKEN_FUNCTION};
   fn->data.func.body = parse_block_until(p, terms, 2);
@@ -573,6 +606,9 @@ void parser_init(Parser *p, const char *src) {
   p->errors = NULL;
   p->error_count = 0;
   p->error_capacity = 0;
+  p->comments = NULL;
+  p->comment_count = 0;
+  p->comment_capacity = 0;
   advance_token(p);
 }
 
@@ -605,6 +641,10 @@ void parser_free(Parser *p) {
   p->errors = NULL;
   p->error_count = 0;
   p->error_capacity = 0;
+  free(p->comments);
+  p->comments = NULL;
+  p->comment_count = 0;
+  p->comment_capacity = 0;
 }
 
 static void free_ident_list(ASTIdent *list, size_t count) {

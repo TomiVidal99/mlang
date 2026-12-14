@@ -8,7 +8,7 @@ A lightweight, zero-dependency Language Server Protocol (LSP) implementation for
 - [x] **JSON-RPC 2.0 Transport (`transport.c`):** Standard LSP framing over `stdin`/`stdout` with `Content-Length` headers.
 - [x] **Lexer / Tokenizer (`tokenizer.c`):** Handles MATLAB and Octave keywords, single/double-quoted strings, transpose vs. string disambiguation (`'` vs. `'str'`), `%` / `#` line comments, `%{ ... %}` block comments, and dot-operators (`.*`, `./`, `.^`).
 - [x] **Recursive-Descent & Pratt Parser (`parser.c`):** Builds an AST with 0-indexed line/column spans for functions, scripts, control flow (`if/elseif/else`, `for`, `while`), matrix/cell literals, multi-output assignments, and syntax error recovery.
-- [x] **Semantic Visitor (`visitor.c`):** Scoped symbol table tracking functions, parameters, outputs, local variables, and exact reference spans.
+- [x] **Semantic Visitor (`visitor.c`):** Scoped symbol table tracking functions, parameters, outputs, local variables, exact reference spans, and function doc comments (`%`, `#`, `%{ ... %}` above or below the function header).
 - [x] **Workspace Indexing & `addpath` Resolution (`workspace.c`):** Indexes `.m` files in the active file's workspace directory (and `rootUri`/`workspaceFolders`) plus subdirectories included via `addpath`, `genpath`, and `fullfile`, with `mtime`-validated caching and in-memory buffer precedence.
 - [x] **Automated Test Suite (`tests/`):** Unified Python `unittest` runner (`tests/run_tests.py`) executing both C unit test binaries and end-to-end JSON-RPC integration tests.
 
@@ -16,8 +16,8 @@ A lightweight, zero-dependency Language Server Protocol (LSP) implementation for
 - [x] **Live Diagnostics (`textDocument/publishDiagnostics`):** Syntax errors, `break`/`continue` outside loops, undefined identifiers, unused variables, and unassigned function outputs.
 - [x] **Go to Definition (`textDocument/definition`):** Jump to variable, parameter, output, and function declarations within the active file and across reachable workspace/`addpath` `.m` files.
 - [x] **Find References (`textDocument/references`):** Locate all occurrences of a symbol across the active file and reachable workspace/`addpath` `.m` files with `includeDeclaration` filtering.
-- [x] **Hover Documentation (`textDocument/hover`):** Displays function signatures (including functions defined in other workspace/`addpath` files) and variable assignment expressions in Markdown.
-- [x] **Context-Aware Completion (`textDocument/completion`):** Scope-filtered local variables, local and workspace/`addpath` functions, keywords, and built-in MATLAB/Octave functions, enriched with assigned values (`x = 5`) and signatures in the completion popup.
+- [x] **Hover Documentation (`textDocument/hover`):** Displays function signatures, doc comments (placed above or below the function header, including across workspace/`addpath` files, on both definitions and references), and variable assignment expressions in Markdown.
+- [x] **Context-Aware Completion (`textDocument/completion`):** Scope-filtered local variables, local and workspace/`addpath` functions, keywords, and built-in MATLAB/Octave functions, enriched with assigned values (`x = 5`), signatures, and doc comments in the completion popup.
 - [x] **Document Symbols (`textDocument/documentSymbol`):** Outline view for functions and top-level script variables.
 
 ---

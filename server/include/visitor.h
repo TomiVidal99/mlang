@@ -41,6 +41,7 @@ typedef struct {
 typedef struct {
     char *name;
     char *detail;
+    char *doc;
     SymbolKind kind;
     int scope_id;
     size_t line;
@@ -97,6 +98,7 @@ void visitor_get_completions_with_external(const AnalysisResult *res, const char
                                            const AnalysisResult *const *external_results, size_t external_count,
                                            CompletionList *out);
 void visitor_free_completions(CompletionList *list);
+char *visitor_format_markdown(const char *detail, const char *doc);
 void visitor_free(AnalysisResult *res);
 
 #endif

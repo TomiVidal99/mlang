@@ -279,12 +279,14 @@ static void test_cross_file_completions(void) {
     snprintf(main_path, sizeof(main_path), "%s/main.m", ws_dir);
 
     write_text_file(helper_path,
+                    "% Multiplies x by two.\n"
                     "function y = helper_calc(x)\n"
                     "  local_secret = x * 2;\n"
                     "  y = local_secret;\n"
                     "end\n");
     write_text_file(sub_path,
                     "function y = sub_helper(a)\n"
+                    "% SUB_HELPER Adds one to input.\n"
                     "  y = a + 1;\n"
                     "end\n");
     write_text_file(hidden_path,
@@ -313,7 +315,8 @@ static void test_cross_file_completions(void) {
     ASSERT_TRUE(helper_item->kind == COMPLETION_FUNCTION, "helper_calc should be COMPLETION_FUNCTION");
     ASSERT_TRUE(strcmp(helper_item->detail, "function y = helper_calc(x)") == 0, "helper_calc detail mismatch");
     ASSERT_TRUE(helper_item->documentation != NULL &&
-                strstr(helper_item->documentation, "function y = helper_calc(x)") != NULL,
+                strstr(helper_item->documentation, "function y = helper_calc(x)") != NULL &&
+                strstr(helper_item->documentation, "Multiplies x by two.") != NULL,
                 "helper_calc documentation mismatch");
     ASSERT_TRUE(!completion_has_label(&prefix_list, "sub_helper"), "sub_helper should be filtered out by prefix 'hel'");
     ASSERT_TRUE(!completion_has_label(&prefix_list, "hidden_helper"), "hidden_helper should not be suggested");
@@ -321,8 +324,12 @@ static void test_cross_file_completions(void) {
 
     CompletionList all_list;
     workspace_get_completions(&ws, main_uri, 3, 6, &all_list);
+    const CompletionItem *sub_item = completion_find(&all_list, "sub_helper");
     ASSERT_TRUE(completion_has_label(&all_list, "helper_calc"), "Expected helper_calc in empty-prefix completion");
-    ASSERT_TRUE(completion_has_label(&all_list, "sub_helper"), "Expected sub_helper via addpath");
+    ASSERT_TRUE(sub_item != NULL, "Expected sub_helper via addpath");
+    ASSERT_TRUE(sub_item->documentation != NULL &&
+                strstr(sub_item->documentation, "SUB_HELPER Adds one to input.") != NULL,
+                "sub_helper documentation should include below-header comment");
     ASSERT_TRUE(!completion_has_label(&all_list, "hidden_helper"), "Unadded subdir function must not appear");
     ASSERT_TRUE(!completion_has_label(&all_list, "local_secret"), "Local variable in other file must not appear");
     visitor_free_completions(&all_list);

@@ -60,6 +60,7 @@ struct ASTNode {
       char *name;
       size_t name_line;
       size_t name_col;
+      size_t header_end_line;
       ASTIdent *outputs;
       size_t output_count;
       ASTIdent *params;
@@ -144,12 +145,23 @@ typedef struct {
 } ParseError;
 
 typedef struct {
+  const char *start;
+  size_t length;
+  size_t line;
+  size_t end_line;
+  bool standalone;
+} CommentToken;
+
+typedef struct {
   Tokenizer tokenizer;
   Token current;
   Token previous;
   ParseError *errors;
   size_t error_count;
   size_t error_capacity;
+  CommentToken *comments;
+  size_t comment_count;
+  size_t comment_capacity;
 } Parser;
 
 void parser_init(Parser *p, const char *src);

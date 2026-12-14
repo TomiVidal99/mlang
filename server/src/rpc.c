@@ -258,16 +258,15 @@ static void handle_hover(const cJSON *id, const cJSON *params) {
         return;
     }
 
-    char md[640];
-    const char *text = (def_loc.detail && def_loc.detail[0] != '\0') ? def_loc.detail : "";
-    snprintf(md, sizeof(md), "```matlab\n%s\n```", text);
+    char *md = visitor_format_markdown(def_loc.detail, def_loc.doc);
     workspace_free_location(&def_loc);
 
     cJSON *hover = cJSON_CreateObject();
     cJSON *contents = cJSON_CreateObject();
     cJSON_AddStringToObject(contents, "kind", "markdown");
-    cJSON_AddStringToObject(contents, "value", md);
+    cJSON_AddStringToObject(contents, "value", md ? md : "");
     cJSON_AddItemToObject(hover, "contents", contents);
+    free(md);
     send_json(make_response(id, hover));
 }
 

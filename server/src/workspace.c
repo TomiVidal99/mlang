@@ -1021,6 +1021,7 @@ static void add_location(WorkspaceLocationList *list, const char *uri,
         list->capacity = new_cap;
     }
     WorkspaceLocation *loc = &list->items[list->count++];
+    memset(loc, 0, sizeof(*loc));
     loc->uri = str_dup(uri);
     loc->line = line;
     loc->column = col;
@@ -1073,6 +1074,7 @@ bool workspace_find_definition(Workspace *ws, const char *uri, size_t line, size
         out->end_line = local_def->line;
         out->end_column = local_def->column + strlen(local_def->name);
         out->detail = str_dup((local_def->detail && local_def->detail[0]) ? local_def->detail : local_def->name);
+        out->doc = local_def->doc ? str_dup(local_def->doc) : NULL;
         return true;
     }
 
@@ -1095,6 +1097,7 @@ bool workspace_find_definition(Workspace *ws, const char *uri, size_t line, size
         out->end_line = def_sym->line;
         out->end_column = def_sym->column + strlen(def_sym->name);
         out->detail = str_dup((def_sym->detail && def_sym->detail[0]) ? def_sym->detail : def_sym->name);
+        out->doc = def_sym->doc ? str_dup(def_sym->doc) : NULL;
         free(files.items);
         return true;
     }
@@ -1242,6 +1245,7 @@ void workspace_free_location(WorkspaceLocation *loc) {
     if (!loc) return;
     free(loc->uri);
     free(loc->detail);
+    free(loc->doc);
     memset(loc, 0, sizeof(*loc));
 }
 

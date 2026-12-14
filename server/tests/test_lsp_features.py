@@ -666,6 +666,156 @@ class TestLspFeatures(unittest.TestCase):
                 proc.stdout.close()
                 proc.stderr.close()
 
+    def test_function_comment_descriptions_on_hover_and_completion(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir).resolve()
+            utils_dir = ws / "utils"
+            utils_dir.mkdir()
+
+            ext_path = utils_dir / "ext_norm.m"
+            ext_path.write_text(
+                "%{\n"
+                "  Compute Euclidean norm.\n"
+                "  Works on vectors.\n"
+                "%}\n"
+                "function n = ext_norm(v)\n"
+                "  n = sqrt(sum(v .* v));\n"
+                "end\n",
+                encoding="utf-8",
+            )
+
+            main_path = ws / "main.m"
+            main_code = (
+                "% Detached file comment\n"
+                "\n"
+                "addpath('utils');\n"
+                "% Top comment for local_fn.\n"
+                "function y = local_fn(x)\n"
+                "% Below comment for local_fn.\n"
+                "  y = x + 1;\n"
+                "end\n"
+                "\n"
+                "function out = caller(a)\n"
+                "  b = local_fn(a);\n"
+                "  out = ext_norm(b);\n"
+                "  c = loc\n"
+                "  d = ext_\n"
+                "end\n"
+            )
+            main_path.write_text(main_code, encoding="utf-8")
+
+            proc = subprocess.Popen(
+                [SERVER_BIN],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                send_rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+                read_rpc(proc)
+
+                main_uri = main_path.as_uri()
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/didOpen",
+                        "params": {
+                            "textDocument": {
+                                "uri": main_uri,
+                                "languageId": "matlab",
+                                "version": 1,
+                                "text": main_code,
+                            }
+                        },
+                    },
+                )
+                read_rpc(proc)
+
+                # Hover on function definition (line 4: function y = local_fn(x))
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "textDocument/hover",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 4, "character": 14}},
+                    },
+                )
+                def_hover = read_rpc(proc)["result"]["contents"]["value"]
+                self.assertIn("function y = local_fn(x)", def_hover)
+                self.assertIn("Top comment for local_fn.", def_hover)
+                self.assertIn("Below comment for local_fn.", def_hover)
+                self.assertNotIn("Detached file comment", def_hover)
+
+                # Hover on same-file function reference (line 10: b = local_fn(a);)
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "textDocument/hover",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 10, "character": 8}},
+                    },
+                )
+                ref_hover = read_rpc(proc)["result"]["contents"]["value"]
+                self.assertIn("Top comment for local_fn.", ref_hover)
+                self.assertIn("Below comment for local_fn.", ref_hover)
+
+                # Hover on cross-file function reference (line 11: out = ext_norm(b);)
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "textDocument/hover",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 11, "character": 10}},
+                    },
+                )
+                ext_hover = read_rpc(proc)["result"]["contents"]["value"]
+                self.assertIn("function n = ext_norm(v)", ext_hover)
+                self.assertIn("Compute Euclidean norm.\nWorks on vectors.", ext_hover)
+
+                # Completion on local function includes comment description
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 12, "character": 9}},
+                    },
+                )
+                loc_items = {item["label"]: item for item in read_rpc(proc)["result"]}
+                self.assertIn("local_fn", loc_items)
+                self.assertIn("Top comment for local_fn.", loc_items["local_fn"]["documentation"]["value"])
+                self.assertIn("Below comment for local_fn.", loc_items["local_fn"]["documentation"]["value"])
+
+                # Completion on cross-file function includes block comment description
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 13, "character": 10}},
+                    },
+                )
+                ext_items = {item["label"]: item for item in read_rpc(proc)["result"]}
+                self.assertIn("ext_norm", ext_items)
+                self.assertIn("Compute Euclidean norm.", ext_items["ext_norm"]["documentation"]["value"])
+
+                send_rpc(proc, {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None})
+                read_rpc(proc)
+                send_rpc(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+                self.assertEqual(proc.wait(timeout=2), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.stdin.close()
+                proc.stdout.close()
+                proc.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()
