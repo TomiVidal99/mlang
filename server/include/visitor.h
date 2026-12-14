@@ -93,6 +93,9 @@ const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, si
 void visitor_find_references(const AnalysisResult *res, size_t line, size_t column, bool include_declaration, ReferenceList *out);
 void visitor_free_references(ReferenceList *list);
 void visitor_get_completions(const AnalysisResult *res, const char *src, size_t line, size_t column, CompletionList *out);
+void visitor_get_completions_with_external(const AnalysisResult *res, const char *src, size_t line, size_t column,
+                                           const AnalysisResult *const *external_results, size_t external_count,
+                                           CompletionList *out);
 void visitor_free_completions(CompletionList *list);
 void visitor_free(AnalysisResult *res);
 

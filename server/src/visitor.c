@@ -655,7 +655,20 @@ static void add_completion(CompletionList *list, const char *label, const char *
     item->kind = kind;
 }
 
-void visitor_get_completions(const AnalysisResult *res, const char *src, size_t line, size_t column, CompletionList *out) {
+static void add_symbol_completion(CompletionList *out, const Symbol *sym) {
+    CompletionKind kind = (sym->kind == SYMBOL_FUNCTION) ? COMPLETION_FUNCTION : COMPLETION_VARIABLE;
+    char doc_buf[640] = {0};
+    const char *doc_ptr = NULL;
+    if (sym->detail && sym->detail[0] != '\0') {
+        snprintf(doc_buf, sizeof(doc_buf), "```matlab\n%s\n```", sym->detail);
+        doc_ptr = doc_buf;
+    }
+    add_completion(out, sym->name, sym->detail, doc_ptr, kind);
+}
+
+void visitor_get_completions_with_external(const AnalysisResult *res, const char *src, size_t line, size_t column,
+                                           const AnalysisResult *const *external_results, size_t external_count,
+                                           CompletionList *out) {
     memset(out, 0, sizeof(CompletionList));
 
     char prefix[128];
@@ -672,15 +685,20 @@ void visitor_get_completions(const AnalysisResult *res, const char *src, size_t 
                            (sym->scope_id == active_scope);
             if (!visible) continue;
             if (prefix_len > 0 && strncmp(sym->name, prefix, prefix_len) != 0) continue;
+            add_symbol_completion(out, sym);
+        }
+    }
 
-            CompletionKind kind = (sym->kind == SYMBOL_FUNCTION) ? COMPLETION_FUNCTION : COMPLETION_VARIABLE;
-            char doc_buf[640] = {0};
-            const char *doc_ptr = NULL;
-            if (sym->detail && sym->detail[0] != '\0') {
-                snprintf(doc_buf, sizeof(doc_buf), "```matlab\n%s\n```", sym->detail);
-                doc_ptr = doc_buf;
+    if (external_results) {
+        for (size_t ei = 0; ei < external_count; ei++) {
+            const AnalysisResult *ext = external_results[ei];
+            if (!ext) continue;
+            for (size_t i = 0; i < ext->symbol_count; i++) {
+                const Symbol *sym = &ext->symbols[i];
+                if (sym->kind != SYMBOL_FUNCTION || sym->scope_id != 0) continue;
+                if (prefix_len > 0 && strncmp(sym->name, prefix, prefix_len) != 0) continue;
+                add_symbol_completion(out, sym);
             }
-            add_completion(out, sym->name, sym->detail, doc_ptr, kind);
         }
     }
 
@@ -695,6 +713,10 @@ void visitor_get_completions(const AnalysisResult *res, const char *src, size_t 
         if (prefix_len > 0 && strncmp(BUILTINS[i], prefix, prefix_len) != 0) continue;
         add_completion(out, BUILTINS[i], "built-in", NULL, COMPLETION_FUNCTION);
     }
+}
+
+void visitor_get_completions(const AnalysisResult *res, const char *src, size_t line, size_t column, CompletionList *out) {
+    visitor_get_completions_with_external(res, src, line, column, NULL, 0, out);
 }
 
 void visitor_free_completions(CompletionList *list) {

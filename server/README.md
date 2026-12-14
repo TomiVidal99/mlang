@@ -9,14 +9,15 @@ A lightweight, zero-dependency Language Server Protocol (LSP) implementation for
 - [x] **Lexer / Tokenizer (`tokenizer.c`):** Handles MATLAB and Octave keywords, single/double-quoted strings, transpose vs. string disambiguation (`'` vs. `'str'`), `%` / `#` line comments, `%{ ... %}` block comments, and dot-operators (`.*`, `./`, `.^`).
 - [x] **Recursive-Descent & Pratt Parser (`parser.c`):** Builds an AST with 0-indexed line/column spans for functions, scripts, control flow (`if/elseif/else`, `for`, `while`), matrix/cell literals, multi-output assignments, and syntax error recovery.
 - [x] **Semantic Visitor (`visitor.c`):** Scoped symbol table tracking functions, parameters, outputs, local variables, and exact reference spans.
+- [x] **Workspace Indexing & `addpath` Resolution (`workspace.c`):** Indexes `.m` files in the active file's workspace directory (and `rootUri`/`workspaceFolders`) plus subdirectories included via `addpath`, `genpath`, and `fullfile`, with `mtime`-validated caching and in-memory buffer precedence.
 - [x] **Automated Test Suite (`tests/`):** Unified Python `unittest` runner (`tests/run_tests.py`) executing both C unit test binaries and end-to-end JSON-RPC integration tests.
 
 ### Supported LSP Capabilities
 - [x] **Live Diagnostics (`textDocument/publishDiagnostics`):** Syntax errors, `break`/`continue` outside loops, undefined identifiers, unused variables, and unassigned function outputs.
-- [x] **Go to Definition (`textDocument/definition`):** Jump to variable, parameter, output, and function declarations within the active file.
-- [x] **Find References (`textDocument/references`):** Locate all occurrences of a symbol with `includeDeclaration` filtering.
-- [x] **Hover Documentation (`textDocument/hover`):** Displays function signatures and variable assignment expressions in Markdown.
-- [x] **Context-Aware Completion (`textDocument/completion`):** Scope-filtered local variables, functions, keywords, and built-in MATLAB/Octave functions, enriched with assigned values (`x = 5`) in the completion popup.
+- [x] **Go to Definition (`textDocument/definition`):** Jump to variable, parameter, output, and function declarations within the active file and across reachable workspace/`addpath` `.m` files.
+- [x] **Find References (`textDocument/references`):** Locate all occurrences of a symbol across the active file and reachable workspace/`addpath` `.m` files with `includeDeclaration` filtering.
+- [x] **Hover Documentation (`textDocument/hover`):** Displays function signatures (including functions defined in other workspace/`addpath` files) and variable assignment expressions in Markdown.
+- [x] **Context-Aware Completion (`textDocument/completion`):** Scope-filtered local variables, local and workspace/`addpath` functions, keywords, and built-in MATLAB/Octave functions, enriched with assigned values (`x = 5`) and signatures in the completion popup.
 - [x] **Document Symbols (`textDocument/documentSymbol`):** Outline view for functions and top-level script variables.
 
 ---
@@ -26,7 +27,7 @@ A lightweight, zero-dependency Language Server Protocol (LSP) implementation for
 ### 1. Core LSP Features
 - [ ] **Rename Symbol (`textDocument/rename` & `prepareRename`):** Reuse `visitor_find_references()` to generate a `WorkspaceEdit` renaming a variable or function across all its occurrences.
 - [ ] **Signature Help (`textDocument/signatureHelp`):** Trigger on `(` and `,` inside function calls to highlight the active parameter index for user-defined and built-in functions.
-- [ ] **Cross-File Workspace Indexing:** Scan `.m` files in `rootUri` on `initialize` (and watch file changes) so calling functions in other files resolves definitions, hover signatures, and completions across the project.
+- [x] **Cross-File Workspace Indexing:** Scan `.m` files in the opened file's workspace directory, `rootUri`, and `addpath`/`genpath`/`fullfile` subdirectories so calling functions in other files resolves definitions, references, hover signatures, and completions across the project.
 - [ ] **Incremental Document Sync (`textDocumentSync: 2`):** Apply ranged `contentChanges` in-place instead of replacing the entire buffer on every keystroke.
 
 ### 2. Parser & Language Coverage

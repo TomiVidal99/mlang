@@ -1,91 +1,13 @@
 #include "rpc.h"
 #include "cJSON.h"
-#include "parser.h"
 #include "transport.h"
 #include "visitor.h"
+#include "workspace.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {
-    char *uri;
-    char *text;
-    AnalysisResult analysis;
-    bool has_analysis;
-} Document;
-
-static Document *docs = NULL;
-static size_t doc_count = 0;
-static size_t doc_capacity = 0;
-
-static char *str_dup(const char *s) {
-    if (!s) return NULL;
-    size_t len = strlen(s);
-    char *copy = malloc(len + 1);
-    if (!copy) return NULL;
-    memcpy(copy, s, len + 1);
-    return copy;
-}
-
-static Document *find_doc(const char *uri) {
-    if (!uri) return NULL;
-    for (size_t i = 0; i < doc_count; i++) {
-        if (strcmp(docs[i].uri, uri) == 0) {
-            return &docs[i];
-        }
-    }
-    return NULL;
-}
-
-static Document *upsert_doc(const char *uri, const char *text) {
-    Document *doc = find_doc(uri);
-    if (!doc) {
-        if (doc_count >= doc_capacity) {
-            size_t new_cap = doc_capacity == 0 ? 8 : doc_capacity * 2;
-            Document *new_docs = realloc(docs, new_cap * sizeof(Document));
-            if (!new_docs) return NULL;
-            docs = new_docs;
-            doc_capacity = new_cap;
-        }
-        doc = &docs[doc_count++];
-        memset(doc, 0, sizeof(Document));
-        doc->uri = str_dup(uri);
-    }
-
-    free(doc->text);
-    doc->text = str_dup(text);
-
-    if (doc->has_analysis) {
-        visitor_free(&doc->analysis);
-        doc->has_analysis = false;
-    }
-
-    Parser p;
-    parser_init(&p, doc->text);
-    ASTNode *ast = parser_parse(&p);
-    visitor_analyze(&doc->analysis, &p, ast);
-    doc->has_analysis = true;
-
-    ast_free(ast);
-    parser_free(&p);
-    return doc;
-}
-
-static void remove_doc(const char *uri) {
-    if (!uri) return;
-    for (size_t i = 0; i < doc_count; i++) {
-        if (strcmp(docs[i].uri, uri) == 0) {
-            free(docs[i].uri);
-            free(docs[i].text);
-            if (docs[i].has_analysis) {
-                visitor_free(&docs[i].analysis);
-            }
-            docs[i] = docs[doc_count - 1];
-            doc_count--;
-            return;
-        }
-    }
-}
+static Workspace ws;
 
 static void send_json(cJSON *root) {
     char *serialized = cJSON_PrintUnformatted(root);
@@ -121,7 +43,7 @@ static cJSON *make_range(size_t line, size_t col, size_t end_line, size_t end_co
     return range;
 }
 
-static void publish_diagnostics(const Document *doc) {
+static void publish_diagnostics(const WorkspaceOpenDoc *doc) {
     cJSON *notif = cJSON_CreateObject();
     cJSON *params = cJSON_CreateObject();
     cJSON *diags_arr = cJSON_CreateArray();
@@ -147,7 +69,25 @@ static void publish_diagnostics(const Document *doc) {
     send_json(notif);
 }
 
-static void handle_initialize(const cJSON *id) {
+static void handle_initialize(const cJSON *id, const cJSON *params) {
+    if (cJSON_IsObject(params)) {
+        const cJSON *folders = cJSON_GetObjectItemCaseSensitive(params, "workspaceFolders");
+        const cJSON *root_uri = cJSON_GetObjectItemCaseSensitive(params, "rootUri");
+        const cJSON *root_path = cJSON_GetObjectItemCaseSensitive(params, "rootPath");
+
+        if (cJSON_IsArray(folders) && cJSON_GetArraySize(folders) > 0) {
+            const cJSON *first = cJSON_GetArrayItem(folders, 0);
+            const cJSON *folder_uri = cJSON_GetObjectItemCaseSensitive(first, "uri");
+            if (cJSON_IsString(folder_uri)) {
+                workspace_set_root_uri(&ws, folder_uri->valuestring);
+            }
+        } else if (cJSON_IsString(root_uri)) {
+            workspace_set_root_uri(&ws, root_uri->valuestring);
+        } else if (cJSON_IsString(root_path)) {
+            workspace_set_root_path(&ws, root_path->valuestring);
+        }
+    }
+
     cJSON *result = cJSON_CreateObject();
     cJSON *caps = cJSON_CreateObject();
     cJSON *comp_opts = cJSON_CreateObject();
@@ -175,7 +115,7 @@ static void handle_did_open(const cJSON *params) {
     const cJSON *uri = cJSON_GetObjectItemCaseSensitive(td, "uri");
     const cJSON *text = cJSON_GetObjectItemCaseSensitive(td, "text");
     if (cJSON_IsString(uri) && cJSON_IsString(text)) {
-        Document *doc = upsert_doc(uri->valuestring, text->valuestring);
+        WorkspaceOpenDoc *doc = workspace_upsert_doc(&ws, uri->valuestring, text->valuestring);
         if (doc) publish_diagnostics(doc);
     }
 }
@@ -191,7 +131,7 @@ static void handle_did_change(const cJSON *params) {
         const cJSON *last = cJSON_GetArrayItem(changes, count - 1);
         const cJSON *text = cJSON_GetObjectItemCaseSensitive(last, "text");
         if (cJSON_IsString(text)) {
-            Document *doc = upsert_doc(uri->valuestring, text->valuestring);
+            WorkspaceOpenDoc *doc = workspace_upsert_doc(&ws, uri->valuestring, text->valuestring);
             if (doc) publish_diagnostics(doc);
         }
     }
@@ -201,14 +141,14 @@ static void handle_did_close(const cJSON *params) {
     const cJSON *td = cJSON_GetObjectItemCaseSensitive(params, "textDocument");
     const cJSON *uri = cJSON_GetObjectItemCaseSensitive(td, "uri");
     if (cJSON_IsString(uri)) {
-        remove_doc(uri->valuestring);
+        workspace_remove_doc(&ws, uri->valuestring);
     }
 }
 
 static void handle_document_symbol(const cJSON *id, const cJSON *params) {
     const cJSON *td = cJSON_GetObjectItemCaseSensitive(params, "textDocument");
     const cJSON *uri = cJSON_GetObjectItemCaseSensitive(td, "uri");
-    Document *doc = cJSON_IsString(uri) ? find_doc(uri->valuestring) : NULL;
+    WorkspaceOpenDoc *doc = cJSON_IsString(uri) ? workspace_find_doc(&ws, uri->valuestring) : NULL;
 
     cJSON *arr = cJSON_CreateArray();
     if (doc && doc->has_analysis) {
@@ -238,21 +178,24 @@ static void handle_definition(const cJSON *id, const cJSON *params) {
     const cJSON *line = cJSON_GetObjectItemCaseSensitive(pos, "line");
     const cJSON *character = cJSON_GetObjectItemCaseSensitive(pos, "character");
 
-    Document *doc = cJSON_IsString(uri) ? find_doc(uri->valuestring) : NULL;
-    if (!doc || !doc->has_analysis || !cJSON_IsNumber(line) || !cJSON_IsNumber(character)) {
+    if (!cJSON_IsString(uri) || !cJSON_IsNumber(line) || !cJSON_IsNumber(character) ||
+        line->valueint < 0 || character->valueint < 0) {
         send_json(make_response(id, cJSON_CreateNull()));
         return;
     }
 
-    const Symbol *def = visitor_find_definition(&doc->analysis, (size_t)line->valueint, (size_t)character->valueint);
-    if (!def) {
+    WorkspaceLocation def_loc;
+    if (!workspace_find_definition(&ws, uri->valuestring, (size_t)line->valueint,
+                                   (size_t)character->valueint, &def_loc)) {
         send_json(make_response(id, cJSON_CreateNull()));
         return;
     }
 
     cJSON *loc = cJSON_CreateObject();
-    cJSON_AddStringToObject(loc, "uri", doc->uri);
-    cJSON_AddItemToObject(loc, "range", make_range(def->line, def->column, def->line, def->column + strlen(def->name)));
+    cJSON_AddStringToObject(loc, "uri", def_loc.uri);
+    cJSON_AddItemToObject(loc, "range", make_range(def_loc.line, def_loc.column,
+                                                   def_loc.end_line, def_loc.end_column));
+    workspace_free_location(&def_loc);
     send_json(make_response(id, loc));
 }
 
@@ -265,33 +208,33 @@ static void handle_references(const cJSON *id, const cJSON *params) {
     const cJSON *context = cJSON_GetObjectItemCaseSensitive(params, "context");
     const cJSON *inc_decl_item = cJSON_GetObjectItemCaseSensitive(context, "includeDeclaration");
 
-    Document *doc = cJSON_IsString(uri) ? find_doc(uri->valuestring) : NULL;
     cJSON *arr = cJSON_CreateArray();
-
-    if (!doc || !doc->has_analysis || !cJSON_IsNumber(line) || !cJSON_IsNumber(character)) {
+    if (!cJSON_IsString(uri) || !cJSON_IsNumber(line) || !cJSON_IsNumber(character) ||
+        line->valueint < 0 || character->valueint < 0) {
         send_json(make_response(id, arr));
         return;
     }
 
     bool include_declaration = cJSON_IsBool(inc_decl_item) ? cJSON_IsTrue(inc_decl_item) : true;
-    ReferenceList refs;
-    visitor_find_references(
-        &doc->analysis,
+    WorkspaceLocationList locs;
+    workspace_find_references(
+        &ws,
+        uri->valuestring,
         (size_t)line->valueint,
         (size_t)character->valueint,
         include_declaration,
-        &refs
+        &locs
     );
 
-    for (size_t i = 0; i < refs.count; i++) {
-        const SymbolRef *r = &refs.items[i];
+    for (size_t i = 0; i < locs.count; i++) {
+        const WorkspaceLocation *r = &locs.items[i];
         cJSON *loc = cJSON_CreateObject();
-        cJSON_AddStringToObject(loc, "uri", doc->uri);
-        cJSON_AddItemToObject(loc, "range", make_range(r->line, r->column, r->line, r->column + r->length));
+        cJSON_AddStringToObject(loc, "uri", r->uri);
+        cJSON_AddItemToObject(loc, "range", make_range(r->line, r->column, r->end_line, r->end_column));
         cJSON_AddItemToArray(arr, loc);
     }
 
-    visitor_free_references(&refs);
+    workspace_free_locations(&locs);
     send_json(make_response(id, arr));
 }
 
@@ -302,20 +245,23 @@ static void handle_hover(const cJSON *id, const cJSON *params) {
     const cJSON *line = cJSON_GetObjectItemCaseSensitive(pos, "line");
     const cJSON *character = cJSON_GetObjectItemCaseSensitive(pos, "character");
 
-    Document *doc = cJSON_IsString(uri) ? find_doc(uri->valuestring) : NULL;
-    if (!doc || !doc->has_analysis || !cJSON_IsNumber(line) || !cJSON_IsNumber(character)) {
+    if (!cJSON_IsString(uri) || !cJSON_IsNumber(line) || !cJSON_IsNumber(character) ||
+        line->valueint < 0 || character->valueint < 0) {
         send_json(make_response(id, cJSON_CreateNull()));
         return;
     }
 
-    const Symbol *def = visitor_find_definition(&doc->analysis, (size_t)line->valueint, (size_t)character->valueint);
-    if (!def) {
+    WorkspaceLocation def_loc;
+    if (!workspace_find_definition(&ws, uri->valuestring, (size_t)line->valueint,
+                                   (size_t)character->valueint, &def_loc)) {
         send_json(make_response(id, cJSON_CreateNull()));
         return;
     }
 
     char md[640];
-    snprintf(md, sizeof(md), "```matlab\n%s\n```", def->detail[0] ? def->detail : def->name);
+    const char *text = (def_loc.detail && def_loc.detail[0] != '\0') ? def_loc.detail : "";
+    snprintf(md, sizeof(md), "```matlab\n%s\n```", text);
+    workspace_free_location(&def_loc);
 
     cJSON *hover = cJSON_CreateObject();
     cJSON *contents = cJSON_CreateObject();
@@ -332,18 +278,12 @@ static void handle_completion(const cJSON *id, const cJSON *params) {
     const cJSON *line = cJSON_GetObjectItemCaseSensitive(pos, "line");
     const cJSON *character = cJSON_GetObjectItemCaseSensitive(pos, "character");
 
-    Document *doc = cJSON_IsString(uri) ? find_doc(uri->valuestring) : NULL;
-    size_t req_line = cJSON_IsNumber(line) ? (size_t)line->valueint : 0;
-    size_t req_col = cJSON_IsNumber(character) ? (size_t)character->valueint : 0;
+    const char *uri_str = cJSON_IsString(uri) ? uri->valuestring : NULL;
+    size_t req_line = (cJSON_IsNumber(line) && line->valueint >= 0) ? (size_t)line->valueint : 0;
+    size_t req_col = (cJSON_IsNumber(character) && character->valueint >= 0) ? (size_t)character->valueint : 0;
 
     CompletionList list;
-    visitor_get_completions(
-        (doc && doc->has_analysis) ? &doc->analysis : NULL,
-        doc ? doc->text : "",
-        req_line,
-        req_col,
-        &list
-    );
+    workspace_get_completions(&ws, uri_str, req_line, req_col, &list);
 
     cJSON *arr = cJSON_CreateArray();
     for (size_t i = 0; i < list.count; i++) {
@@ -367,9 +307,7 @@ static void handle_completion(const cJSON *id, const cJSON *params) {
 }
 
 void rpc_init(void) {
-    docs = NULL;
-    doc_count = 0;
-    doc_capacity = 0;
+    workspace_init(&ws);
 }
 
 bool rpc_handle_message(const char *raw_json) {
@@ -389,7 +327,7 @@ bool rpc_handle_message(const char *raw_json) {
     bool keep_running = true;
 
     if (strcmp(method, "initialize") == 0) {
-        handle_initialize(id_item);
+        handle_initialize(id_item, params_item);
     } else if (strcmp(method, "shutdown") == 0) {
         send_json(make_response(id_item, cJSON_CreateNull()));
     } else if (strcmp(method, "exit") == 0) {
@@ -419,15 +357,5 @@ bool rpc_handle_message(const char *raw_json) {
 }
 
 void rpc_shutdown(void) {
-    for (size_t i = 0; i < doc_count; i++) {
-        free(docs[i].uri);
-        free(docs[i].text);
-        if (docs[i].has_analysis) {
-            visitor_free(&docs[i].analysis);
-        }
-    }
-    free(docs);
-    docs = NULL;
-    doc_count = 0;
-    doc_capacity = 0;
+    workspace_free(&ws);
 }

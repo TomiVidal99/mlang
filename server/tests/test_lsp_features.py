@@ -1,5 +1,7 @@
 import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 SERVER_BIN = "./build/mlang"
@@ -138,6 +140,531 @@ class TestLspFeatures(unittest.TestCase):
             proc.stdin.close()
             proc.stdout.close()
             proc.stderr.close()
+
+    def test_cross_file_workspace_definition_and_references(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir).resolve()
+            (ws / "helper.m").write_text(
+                "function y = helper(x)\n"
+                "  y = x * 2;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            (ws / "other.m").write_text(
+                "function z = other(a)\n"
+                "  z = helper(a) + 1;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            (ws / "shadow.m").write_text(
+                "function z = shadow(helper)\n"
+                "  z = helper + 1;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            hidden_dir = ws / "hidden_sub"
+            hidden_dir.mkdir()
+            (hidden_dir / "hidden_fn.m").write_text(
+                "function y = hidden_fn(x)\n"
+                "  y = x;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+
+            main_path = ws / "main.m"
+            main_code = (
+                "function out = main(v)\n"
+                "  out = helper(v) + hidden_fn(v);\n"
+                "end\n"
+            )
+            main_path.write_text(main_code, encoding="utf-8")
+
+            proc = subprocess.Popen(
+                [SERVER_BIN],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                send_rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+                read_rpc(proc)
+
+                main_uri = main_path.as_uri()
+                helper_uri = (ws / "helper.m").as_uri()
+                other_uri = (ws / "other.m").as_uri()
+
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/didOpen",
+                        "params": {
+                            "textDocument": {
+                                "uri": main_uri,
+                                "languageId": "matlab",
+                                "version": 1,
+                                "text": main_code,
+                            }
+                        },
+                    },
+                )
+                read_rpc(proc)
+
+                # Definition of helper across workspace files
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "textDocument/definition",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 1, "character": 10}},
+                    },
+                )
+                def_resp = read_rpc(proc)
+                self.assertEqual(def_resp["result"]["uri"], helper_uri)
+                self.assertEqual(def_resp["result"]["range"]["start"], {"line": 0, "character": 13})
+
+                # Hover over external workspace function
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "textDocument/hover",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 1, "character": 10}},
+                    },
+                )
+                hover_resp = read_rpc(proc)
+                self.assertIn("function y = helper(x)", hover_resp["result"]["contents"]["value"])
+
+                # Unadded subdirectory function should not resolve
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "textDocument/definition",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 1, "character": 22}},
+                    },
+                )
+                hidden_def = read_rpc(proc)
+                self.assertIsNone(hidden_def["result"])
+
+                # Cross-file references (includeDeclaration = True)
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "textDocument/references",
+                        "params": {
+                            "textDocument": {"uri": main_uri},
+                            "position": {"line": 1, "character": 10},
+                            "context": {"includeDeclaration": True},
+                        },
+                    },
+                )
+                refs_all = read_rpc(proc)["result"]
+                self.assertEqual(
+                    [(r["uri"], r["range"]["start"]) for r in refs_all],
+                    sorted([
+                        (helper_uri, {"line": 0, "character": 13}),
+                        (main_uri, {"line": 1, "character": 8}),
+                        (other_uri, {"line": 1, "character": 6}),
+                    ], key=lambda x: (x[0], x[1]["line"], x[1]["character"])),
+                )
+
+                # Cross-file references (includeDeclaration = False)
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "textDocument/references",
+                        "params": {
+                            "textDocument": {"uri": main_uri},
+                            "position": {"line": 1, "character": 10},
+                            "context": {"includeDeclaration": False},
+                        },
+                    },
+                )
+                refs_usage = read_rpc(proc)["result"]
+                self.assertEqual(
+                    [(r["uri"], r["range"]["start"]) for r in refs_usage],
+                    sorted([
+                        (main_uri, {"line": 1, "character": 8}),
+                        (other_uri, {"line": 1, "character": 6}),
+                    ], key=lambda x: (x[0], x[1]["line"], x[1]["character"])),
+                )
+
+                send_rpc(proc, {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None})
+                read_rpc(proc)
+                send_rpc(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+                self.assertEqual(proc.wait(timeout=2), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.stdin.close()
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def test_addpath_subdirectories_and_root_uri(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir).resolve()
+            utils_dir = ws / "utils"
+            lib_nested_dir = ws / "lib" / "nested"
+            unadded_dir = ws / "unadded"
+            utils_dir.mkdir(parents=True)
+            lib_nested_dir.mkdir(parents=True)
+            unadded_dir.mkdir(parents=True)
+
+            util_path = utils_dir / "util_fn.m"
+            util_code = "function y = util_fn(x)\n  y = x + 10;\nend\n"
+            util_path.write_text(util_code, encoding="utf-8")
+
+            deep_path = lib_nested_dir / "deep_fn.m"
+            deep_path.write_text("function y = deep_fn(x)\n  y = x * 3;\nend\n", encoding="utf-8")
+
+            secret_path = unadded_dir / "secret_fn.m"
+            secret_path.write_text("function y = secret_fn(x)\n  y = x - 1;\nend\n", encoding="utf-8")
+
+            extra_path = ws / "extra.m"
+            extra_path.write_text("function out = extra(a)\n  out = util_fn(a);\nend\n", encoding="utf-8")
+
+            main_path = ws / "main.m"
+            main_code = (
+                "addpath('utils');\n"
+                "addpath(genpath('lib'));\n"
+                "a = util_fn(1);\n"
+                "b = deep_fn(2);\n"
+                "c = secret_fn(3);\n"
+            )
+            main_path.write_text(main_code, encoding="utf-8")
+
+            proc = subprocess.Popen(
+                [SERVER_BIN],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {"rootUri": ws.as_uri()},
+                    },
+                )
+                read_rpc(proc)
+
+                main_uri = main_path.as_uri()
+                util_uri = util_path.as_uri()
+                deep_uri = deep_path.as_uri()
+                secret_uri = secret_path.as_uri()
+                extra_uri = extra_path.as_uri()
+
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/didOpen",
+                        "params": {
+                            "textDocument": {
+                                "uri": main_uri,
+                                "languageId": "matlab",
+                                "version": 1,
+                                "text": main_code,
+                            }
+                        },
+                    },
+                )
+                read_rpc(proc)
+
+                # Definition via addpath('utils')
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "textDocument/definition",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 2, "character": 5}},
+                    },
+                )
+                self.assertEqual(read_rpc(proc)["result"]["uri"], util_uri)
+
+                # Definition via addpath(genpath('lib'))
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "textDocument/definition",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 3, "character": 5}},
+                    },
+                )
+                self.assertEqual(read_rpc(proc)["result"]["uri"], deep_uri)
+
+                # Unadded dir not resolved yet
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "textDocument/definition",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 4, "character": 5}},
+                    },
+                )
+                self.assertIsNone(read_rpc(proc)["result"])
+
+                # Open util_fn.m in subdirectory and find references back in workspace root files
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/didOpen",
+                        "params": {
+                            "textDocument": {
+                                "uri": util_uri,
+                                "languageId": "matlab",
+                                "version": 1,
+                                "text": util_code,
+                            }
+                        },
+                    },
+                )
+                read_rpc(proc)
+
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "textDocument/references",
+                        "params": {
+                            "textDocument": {"uri": util_uri},
+                            "position": {"line": 0, "character": 14},
+                            "context": {"includeDeclaration": True},
+                        },
+                    },
+                )
+                util_refs = read_rpc(proc)["result"]
+                self.assertEqual(
+                    [(r["uri"], r["range"]["start"]) for r in util_refs],
+                    sorted([
+                        (util_uri, {"line": 0, "character": 13}),
+                        (main_uri, {"line": 2, "character": 4}),
+                        (extra_uri, {"line": 1, "character": 8}),
+                    ], key=lambda x: (x[0], x[1]["line"], x[1]["character"])),
+                )
+
+                # didChange adding addpath('unadded') resolves secret_fn dynamically
+                updated_main = "addpath('unadded');\n" + main_code
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/didChange",
+                        "params": {
+                            "textDocument": {"uri": main_uri, "version": 2},
+                            "contentChanges": [{"text": updated_main}],
+                        },
+                    },
+                )
+                read_rpc(proc)
+
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "textDocument/definition",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 5, "character": 5}},
+                    },
+                )
+                self.assertEqual(read_rpc(proc)["result"]["uri"], secret_uri)
+
+                send_rpc(proc, {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None})
+                read_rpc(proc)
+                send_rpc(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+                self.assertEqual(proc.wait(timeout=2), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.stdin.close()
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def test_cross_file_workspace_completions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir).resolve()
+            utils_dir = ws / "utils"
+            lib_nested_dir = ws / "lib" / "nested"
+            ignored_dir = ws / "ignored"
+            utils_dir.mkdir(parents=True)
+            lib_nested_dir.mkdir(parents=True)
+            ignored_dir.mkdir(parents=True)
+
+            helper_path = ws / "helper_scale.m"
+            helper_path.write_text(
+                "function y = helper_scale(x)\n"
+                "  tmp_factor = 2;\n"
+                "  y = x * tmp_factor;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            (utils_dir / "sub_tool.m").write_text(
+                "function out = sub_tool(a)\n"
+                "  out = a + 1;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            (lib_nested_dir / "deep_tool.m").write_text(
+                "function out = deep_tool(a)\n"
+                "  out = a * 3;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            (ignored_dir / "secret_tool.m").write_text(
+                "function out = secret_tool(a)\n"
+                "  out = a;\n"
+                "end\n",
+                encoding="utf-8",
+            )
+
+            main_path = ws / "main.m"
+            main_code = (
+                "addpath('utils');\n"
+                "addpath(genpath('lib'));\n"
+                "function res = main(v)\n"
+                "  a = helper_\n"
+                "  b = sub_\n"
+                "  c = \n"
+                "end\n"
+            )
+            main_path.write_text(main_code, encoding="utf-8")
+
+            proc = subprocess.Popen(
+                [SERVER_BIN],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                send_rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+                read_rpc(proc)
+
+                main_uri = main_path.as_uri()
+                helper_uri = helper_path.as_uri()
+
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/didOpen",
+                        "params": {
+                            "textDocument": {
+                                "uri": main_uri,
+                                "languageId": "matlab",
+                                "version": 1,
+                                "text": main_code,
+                            }
+                        },
+                    },
+                )
+                read_rpc(proc)
+
+                # Prefix completion for sibling file function
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 3, "character": 13}},
+                    },
+                )
+                hel_items = {item["label"]: item for item in read_rpc(proc)["result"]}
+                self.assertIn("helper_scale", hel_items)
+                self.assertEqual(hel_items["helper_scale"]["kind"], 3)
+                self.assertEqual(hel_items["helper_scale"]["detail"], "function y = helper_scale(x)")
+                self.assertIn("function y = helper_scale(x)", hel_items["helper_scale"]["documentation"]["value"])
+                self.assertNotIn("sub_tool", hel_items)
+
+                # Prefix completion for addpath subdirectory function
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 4, "character": 10}},
+                    },
+                )
+                sub_items = {item["label"]: item for item in read_rpc(proc)["result"]}
+                self.assertIn("sub_tool", sub_items)
+                self.assertEqual(sub_items["sub_tool"]["detail"], "function out = sub_tool(a)")
+
+                # Empty-prefix completion includes workspace + addpath/genpath functions, excludes locals & unadded dirs
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 5, "character": 6}},
+                    },
+                )
+                all_labels = [item["label"] for item in read_rpc(proc)["result"]]
+                self.assertIn("helper_scale", all_labels)
+                self.assertIn("sub_tool", all_labels)
+                self.assertIn("deep_tool", all_labels)
+                self.assertNotIn("tmp_factor", all_labels)
+                self.assertNotIn("secret_tool", all_labels)
+
+                # In-memory edit in helper_scale.m updates completion signature/functions immediately
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/didOpen",
+                        "params": {
+                            "textDocument": {
+                                "uri": helper_uri,
+                                "languageId": "matlab",
+                                "version": 1,
+                                "text": "function y = helper_extra(a, b)\n  y = a + b;\nend\n",
+                            }
+                        },
+                    },
+                )
+                read_rpc(proc)
+
+                send_rpc(
+                    proc,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": main_uri}, "position": {"line": 3, "character": 13}},
+                    },
+                )
+                updated_items = {item["label"]: item for item in read_rpc(proc)["result"]}
+                self.assertIn("helper_extra", updated_items)
+                self.assertNotIn("helper_scale", updated_items)
+                self.assertEqual(updated_items["helper_extra"]["detail"], "function y = helper_extra(a, b)")
+
+                send_rpc(proc, {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None})
+                read_rpc(proc)
+                send_rpc(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+                self.assertEqual(proc.wait(timeout=2), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.stdin.close()
+                proc.stdout.close()
+                proc.stderr.close()
 
 
 if __name__ == "__main__":
