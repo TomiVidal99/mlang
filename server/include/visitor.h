@@ -22,13 +22,16 @@ typedef enum {
 typedef enum {
     COMPLETION_FUNCTION = 3,
     COMPLETION_VARIABLE = 6,
-    COMPLETION_KEYWORD = 14
+    COMPLETION_KEYWORD = 14,
+    COMPLETION_SNIPPET = 15
 } CompletionKind;
 
 typedef struct {
     char *label;
     char *detail;
     char *documentation;
+    char *insert_text;
+    int insert_text_format;
     CompletionKind kind;
 } CompletionItem;
 

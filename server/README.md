@@ -10,6 +10,7 @@ A lightweight, zero-dependency Language Server Protocol (LSP) implementation for
 - [x] **Recursive-Descent & Pratt Parser (`parser.c`):** Builds an AST with 0-indexed line/column spans for functions, scripts, control flow (`if/elseif/else`, `for`, `while`), matrix/cell literals, multi-output assignments, and syntax error recovery.
 - [x] **Semantic Visitor (`visitor.c`):** Scoped symbol table tracking functions, parameters, outputs, local variables, exact reference spans, and function doc comments (`%`, `#`, `%{ ... %}` above or below the function header).
 - [x] **Workspace Indexing & `addpath` Resolution (`workspace.c`):** Indexes `.m` files in the active file's workspace directory (and `rootUri`/`workspaceFolders`) plus subdirectories included via `addpath`, `genpath`, and `fullfile`, with `mtime`-validated caching and in-memory buffer precedence.
+- [x] **Code Snippets (`snippets.c`):** Prefix-filtered LSP snippet catalog (`insertTextFormat: 2`) for functions (`function`, `fn`), loops (`for`, `while`), conditionals (`if`, `ifelse`, `switch`), `try`/`catch`, `classdef`, `plot`, and `fprintf`, gated on the client's `snippetSupport` capability.
 - [x] **Automated Test Suite (`tests/`):** Unified Python `unittest` runner (`tests/run_tests.py`) executing both C unit test binaries and end-to-end JSON-RPC integration tests.
 
 ### Supported LSP Capabilities
@@ -17,7 +18,7 @@ A lightweight, zero-dependency Language Server Protocol (LSP) implementation for
 - [x] **Go to Definition (`textDocument/definition`):** Jump to variable, parameter, output, and function declarations within the active file and across reachable workspace/`addpath` `.m` files.
 - [x] **Find References (`textDocument/references`):** Locate all occurrences of a symbol across the active file and reachable workspace/`addpath` `.m` files with `includeDeclaration` filtering.
 - [x] **Hover Documentation (`textDocument/hover`):** Displays function signatures, doc comments (placed above or below the function header, including across workspace/`addpath` files, on both definitions and references), and variable assignment expressions in Markdown.
-- [x] **Context-Aware Completion (`textDocument/completion`):** Scope-filtered local variables, local and workspace/`addpath` functions, keywords, and built-in MATLAB/Octave functions, enriched with assigned values (`x = 5`), signatures, and doc comments in the completion popup.
+- [x] **Context-Aware Completion (`textDocument/completion`):** Scope-filtered local variables, local and workspace/`addpath` functions, keywords, built-in MATLAB/Octave functions, and LSP snippets, enriched with assigned values (`x = 5`), signatures, doc comments, and Markdown snippet previews.
 - [x] **Document Symbols (`textDocument/documentSymbol`):** Outline view for functions and top-level script variables.
 
 ---
@@ -28,6 +29,7 @@ A lightweight, zero-dependency Language Server Protocol (LSP) implementation for
 - [ ] **Rename Symbol (`textDocument/rename` & `prepareRename`):** Reuse `visitor_find_references()` to generate a `WorkspaceEdit` renaming a variable or function across all its occurrences.
 - [ ] **Signature Help (`textDocument/signatureHelp`):** Trigger on `(` and `,` inside function calls to highlight the active parameter index for user-defined and built-in functions.
 - [x] **Cross-File Workspace Indexing:** Scan `.m` files in the opened file's workspace directory, `rootUri`, and `addpath`/`genpath`/`fullfile` subdirectories so calling functions in other files resolves definitions, references, hover signatures, and completions across the project.
+- [x] **Code Snippets (`textDocument/completion`):** Provide prefix-filtered LSP snippets for common MATLAB/Octave constructs when `completionItem.snippetSupport` is enabled.
 - [ ] **Incremental Document Sync (`textDocumentSync: 2`):** Apply ranged `contentChanges` in-place instead of replacing the entire buffer on every keystroke.
 
 ### 2. Parser & Language Coverage

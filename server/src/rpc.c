@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "snippets.h"
 
 static Workspace ws;
 
@@ -69,7 +70,11 @@ static void publish_diagnostics(const WorkspaceOpenDoc *doc) {
     send_json(notif);
 }
 
+static bool client_supports_snippets = true;
+
 static void handle_initialize(const cJSON *id, const cJSON *params) {
+    client_supports_snippets = true;
+
     if (cJSON_IsObject(params)) {
         const cJSON *folders = cJSON_GetObjectItemCaseSensitive(params, "workspaceFolders");
         const cJSON *root_uri = cJSON_GetObjectItemCaseSensitive(params, "rootUri");
@@ -85,6 +90,15 @@ static void handle_initialize(const cJSON *id, const cJSON *params) {
             workspace_set_root_uri(&ws, root_uri->valuestring);
         } else if (cJSON_IsString(root_path)) {
             workspace_set_root_path(&ws, root_path->valuestring);
+        }
+
+        const cJSON *caps_in = cJSON_GetObjectItemCaseSensitive(params, "capabilities");
+        const cJSON *td = cJSON_GetObjectItemCaseSensitive(caps_in, "textDocument");
+        const cJSON *comp = cJSON_GetObjectItemCaseSensitive(td, "completion");
+        const cJSON *comp_item = cJSON_GetObjectItemCaseSensitive(comp, "completionItem");
+        const cJSON *snip = cJSON_GetObjectItemCaseSensitive(comp_item, "snippetSupport");
+        if (cJSON_IsBool(snip)) {
+            client_supports_snippets = cJSON_IsTrue(snip);
         }
     }
 
@@ -302,6 +316,12 @@ static void handle_completion(const cJSON *id, const cJSON *params) {
     }
 
     visitor_free_completions(&list);
+
+    if (client_supports_snippets) {
+        const WorkspaceOpenDoc *doc = workspace_find_doc(&ws, uri_str);
+        snippets_append_to_json(arr, doc ? doc->text : "", req_line, req_col);
+    }
+
     send_json(make_response(id, arr));
 }
 
