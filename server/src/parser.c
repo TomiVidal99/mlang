@@ -151,6 +151,8 @@ static void synchronize(Parser *p) {
 }
 
 static ASTNode *parse_expression(Parser *p, int min_prec);
+static ASTNode *parse_postfix_from(Parser *p, ASTNode *expr);
+static ASTNode *parse_expression_from(Parser *p, ASTNode *left, int min_prec);
 static ASTNode *parse_statement(Parser *p);
 
 static int get_precedence(TokenType type) {
@@ -188,6 +190,125 @@ static int get_precedence(TokenType type) {
     default:
       return 0;
   }
+}
+
+static bool is_cmd_stop_token(TokenType type) {
+  switch (type) {
+    case TOKEN_EOF:
+    case TOKEN_NEWLINE:
+    case TOKEN_SEMICOLON:
+    case TOKEN_COMMA:
+    case TOKEN_COMMENT:
+    case TOKEN_END:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool token_starts_command_arg(const Token *callee, const Token *next) {
+  if (!callee || !next) return false;
+  if (is_cmd_stop_token(next->type)) return false;
+
+  /* Must appear on the same line as the command name */
+  if (next->line != callee->line) return false;
+
+  /* Must have whitespace between command name and first argument */
+  size_t callee_end_col = callee->column + callee->length;
+  if (next->column <= callee_end_col) return false;
+
+  switch (next->type) {
+    case TOKEN_LPAREN:
+    case TOKEN_ASSIGN:
+    case TOKEN_EQ:
+    case TOKEN_NEQ:
+    case TOKEN_LT:
+    case TOKEN_LTE:
+    case TOKEN_GT:
+    case TOKEN_GTE:
+    case TOKEN_AND:
+    case TOKEN_AND_AND:
+    case TOKEN_OR:
+    case TOKEN_OR_OR:
+    case TOKEN_COLON:
+    case TOKEN_TRANSPOSE:
+    case TOKEN_DOT_STAR:
+    case TOKEN_DOT_SLASH:
+    case TOKEN_DOT_BACKSLASH:
+    case TOKEN_DOT_CARET:
+    case TOKEN_CARET:
+    case TOKEN_PLUS:
+    case TOKEN_STAR:
+    case TOKEN_SLASH:
+    case TOKEN_BACKSLASH:
+    case TOKEN_LBRACKET:
+    case TOKEN_RBRACKET:
+    case TOKEN_LBRACE:
+    case TOKEN_RBRACE:
+    case TOKEN_RPAREN:
+      return false;
+    case TOKEN_MINUS: {
+      /* Allow flags like "-v7.3" or "-end", where there is no space after '-' */
+      const char *after = next->start + next->length;
+      if (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n' || *after == '\0') {
+        return false;
+      }
+      return true;
+    }
+    default:
+      return true;
+  }
+}
+
+static ASTNode *parse_command_call(Parser *p, Token callee_tok) {
+  ASTNode *callee = alloc_node(AST_IDENTIFIER, callee_tok);
+  callee->data.ident.name = str_ndup(callee_tok.start, callee_tok.length);
+
+  ASTNode *call = alloc_node(AST_CALL, callee_tok);
+  call->data.call.callee = callee;
+  list_init(&call->data.call.args);
+
+  while (!is_cmd_stop_token(p->current.type) && p->current.line == callee_tok.line) {
+    Token arg_start = p->current;
+    const char *start_ptr = arg_start.start;
+    size_t end_col = arg_start.column + arg_start.length;
+    advance_token(p);
+
+    /* Merge immediately adjacent tokens into one argument (e.g., data.mat, ./lib, -v7.3) */
+    while (!is_cmd_stop_token(p->current.type) &&
+           p->current.line == arg_start.line &&
+           p->current.column == end_col) {
+      end_col = p->current.column + p->current.length;
+      advance_token(p);
+    }
+
+    size_t raw_len = end_col - arg_start.column;
+    char *quoted = malloc(raw_len + 3);
+    if (quoted) {
+      if (raw_len >= 2 &&
+          (start_ptr[0] == '\'' || start_ptr[0] == '"') &&
+          start_ptr[raw_len - 1] == start_ptr[0]) {
+        memcpy(quoted, start_ptr, raw_len);
+        quoted[raw_len] = '\0';
+      } else {
+        quoted[0] = '\'';
+        memcpy(quoted + 1, start_ptr, raw_len);
+        quoted[raw_len + 1] = '\'';
+        quoted[raw_len + 2] = '\0';
+      }
+
+      ASTNode *arg_node = alloc_node(AST_STRING, arg_start);
+      arg_node->end_line = arg_start.line;
+      arg_node->end_column = end_col;
+      arg_node->data.literal.raw = quoted;
+      list_push(&call->data.call.args, arg_node);
+    }
+
+    call->end_line = arg_start.line;
+    call->end_column = end_col;
+  }
+
+  return call;
 }
 
 static ASTNode *parse_container(Parser *p, ASTNodeType node_type, TokenType close_tok, Token start_tok) {
@@ -283,8 +404,7 @@ static ASTNode *parse_primary(Parser *p) {
   return NULL;
 }
 
-static ASTNode *parse_postfix(Parser *p) {
-  ASTNode *expr = parse_primary(p);
+static ASTNode *parse_postfix_from(Parser *p, ASTNode *expr) {
   if (!expr) return NULL;
 
   while (1) {
@@ -336,8 +456,8 @@ static ASTNode *parse_postfix(Parser *p) {
   return expr;
 }
 
-static ASTNode *parse_expression(Parser *p, int min_prec) {
-  ASTNode *left = parse_postfix(p);
+static ASTNode *parse_expression_from(Parser *p, ASTNode *left, int min_prec) {
+  left = parse_postfix_from(p, left);
   if (!left) return NULL;
 
   while (1) {
@@ -366,6 +486,12 @@ static ASTNode *parse_expression(Parser *p, int min_prec) {
   }
 
   return left;
+}
+
+static ASTNode *parse_expression(Parser *p, int min_prec) {
+  ASTNode *left = parse_primary(p);
+  if (!left) return NULL;
+  return parse_expression_from(p, left, min_prec);
 }
 
 static ASTNode *parse_block_until(Parser *p, const TokenType *terminators, size_t term_count) {
@@ -567,7 +693,24 @@ static ASTNode *parse_statement(Parser *p) {
     return alloc_node(AST_CONTINUE, tok);
   }
 
-  ASTNode *lhs = parse_expression(p, 1);
+  ASTNode *lhs = NULL;
+  if (match(p, TOKEN_IDENTIFIER)) {
+    if (token_starts_command_arg(&tok, &p->current)) {
+      ASTNode *cmd = parse_command_call(p, tok);
+      ASTNode *stmt = alloc_node(AST_EXPR_STMT, tok);
+      stmt->data.expr_stmt.expr = cmd;
+      stmt->end_line = cmd->end_line;
+      stmt->end_column = cmd->end_column;
+      return stmt;
+    }
+
+    ASTNode *ident = alloc_node(AST_IDENTIFIER, tok);
+    ident->data.ident.name = str_ndup(tok.start, tok.length);
+    lhs = parse_expression_from(p, ident, 1);
+  } else {
+    lhs = parse_expression(p, 1);
+  }
+
   if (!lhs) {
     return NULL;
   }

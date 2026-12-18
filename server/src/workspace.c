@@ -477,6 +477,12 @@ static void extract_addpaths(const Workspace *ws, const ASTNode *ast, const char
 
 void workspace_init(Workspace *ws) {
     memset(ws, 0, sizeof(*ws));
+    ws->dialect = MLANG_DIALECT_OCTAVE;
+}
+
+void workspace_set_dialect(Workspace *ws, MlangDialect dialect) {
+    if (!ws) return;
+    ws->dialect = dialect;
 }
 
 void workspace_free(Workspace *ws) {
@@ -569,7 +575,7 @@ WorkspaceOpenDoc *workspace_upsert_doc(Workspace *ws, const char *uri, const cha
     Parser p;
     parser_init(&p, doc->text);
     ASTNode *ast = parser_parse(&p);
-    visitor_analyze(&doc->analysis, &p, ast);
+    visitor_analyze_with_dialect(&doc->analysis, &p, ast, ws->dialect);
     doc->has_analysis = true;
     extract_addpaths(ws, ast, doc->dir, &doc->addpaths, &doc->addpath_count);
 
@@ -681,7 +687,7 @@ static const WorkspaceCachedFile *get_or_load_cached_file(Workspace *ws, const c
     Parser p;
     parser_init(&p, cf->text);
     ASTNode *ast = parser_parse(&p);
-    visitor_analyze(&cf->analysis, &p, ast);
+    visitor_analyze_with_dialect(&cf->analysis, &p, ast, ws->dialect);
     extract_addpaths(ws, ast, cf->dir, &cf->addpaths, &cf->addpath_count);
 
     ast_free(ast);

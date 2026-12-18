@@ -1,6 +1,7 @@
 #ifndef VISITOR_H
 #define VISITOR_H
 
+#include "config.h"
 #include "parser.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -22,16 +23,13 @@ typedef enum {
 typedef enum {
     COMPLETION_FUNCTION = 3,
     COMPLETION_VARIABLE = 6,
-    COMPLETION_KEYWORD = 14,
-    COMPLETION_SNIPPET = 15
+    COMPLETION_KEYWORD = 14
 } CompletionKind;
 
 typedef struct {
     char *label;
     char *detail;
     char *documentation;
-    char *insert_text;
-    int insert_text_format;
     CompletionKind kind;
 } CompletionItem;
 
@@ -93,6 +91,7 @@ typedef struct {
 } AnalysisResult;
 
 void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *root);
+void visitor_analyze_with_dialect(AnalysisResult *res, const Parser *parser, const ASTNode *root, MlangDialect dialect);
 const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, size_t column);
 void visitor_find_references(const AnalysisResult *res, size_t line, size_t column, bool include_declaration, ReferenceList *out);
 void visitor_free_references(ReferenceList *list);

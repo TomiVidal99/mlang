@@ -12,6 +12,8 @@ typedef struct Scope {
 typedef struct {
     AnalysisResult *res;
     const Parser *parser;
+    const ASTNode *root;
+    MlangDialect dialect;
     Scope *current_scope;
     int next_scope_id;
     int loop_depth;
@@ -28,7 +30,9 @@ static const char *BUILTINS[] = {
     "fft", "ifft", "conv", "filter",
     "disp", "fprintf", "sprintf", "error", "warning", "assert",
     "plot", "figure", "hold", "grid", "xlabel", "ylabel", "title", "legend", "subplot",
-    "fopen", "fclose", "fread", "fwrite", "load", "save", "exist", "isempty", "isnan", "isinf"
+    "fopen", "fclose", "fread", "fwrite", "load", "save", "exist", "isempty", "isnan", "isinf",
+    "addpath", "rmpath", "genpath", "fullfile", "fileparts", "pwd",
+    "clear", "clc", "close", "cd", "ls", "dir", "which", "help", "doc", "who", "whos"
 };
 
 static const char *KEYWORDS[] = {
@@ -51,6 +55,20 @@ static bool is_builtin_identifier(const char *name) {
     size_t count = sizeof(BUILTINS) / sizeof(BUILTINS[0]);
     for (size_t i = 0; i < count; i++) {
         if (strcmp(name, BUILTINS[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_local_func_defined_later(const ASTNode *root, const char *name, size_t call_line) {
+    if (!root || root->type != AST_PROGRAM || !name) return false;
+    for (size_t i = 0; i < root->data.program.body.count; i++) {
+        const ASTNode *stmt = root->data.program.body.items[i];
+        if (stmt && stmt->type == AST_FUNCTION &&
+            stmt->data.func.name &&
+            strcmp(stmt->data.func.name, name) == 0 &&
+            stmt->data.func.name_line > call_line) {
             return true;
         }
     }
@@ -626,9 +644,20 @@ static void visit_node(Visitor *v, const ASTNode *node) {
         case AST_CALL:
             if (node->data.call.callee && node->data.call.callee->type == AST_IDENTIFIER) {
                 const char *callee_name = node->data.call.callee->data.ident.name;
+                size_t call_line = node->data.call.callee->line;
+                size_t call_col = node->data.call.callee->column;
+                size_t call_len = strlen(callee_name);
                 int sym_idx = lookup_symbol(v, callee_name);
-                add_ref(v->res, sym_idx, node->data.call.callee->line,
-                        node->data.call.callee->column, strlen(callee_name), false);
+                add_ref(v->res, sym_idx, call_line, call_col, call_len, false);
+
+                if (sym_idx < 0 && v->dialect == MLANG_DIALECT_OCTAVE &&
+                    is_local_func_defined_later(v->root, callee_name, call_line)) {
+                    char msg[256];
+                    snprintf(msg, sizeof(msg),
+                             "'%s' undefined near line %zu (Octave requires local functions to be defined before use)",
+                             callee_name, call_line + 1);
+                    add_diagnostic(v->res, DIAG_ERROR, msg, call_line, call_col, call_line, call_col + call_len);
+                }
             } else {
                 visit_node(v, node->data.call.callee);
             }
@@ -649,7 +678,7 @@ static void visit_node(Visitor *v, const ASTNode *node) {
     }
 }
 
-void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *root) {
+void visitor_analyze_with_dialect(AnalysisResult *res, const Parser *parser, const ASTNode *root, MlangDialect dialect) {
     memset(res, 0, sizeof(AnalysisResult));
 
     if (parser) {
@@ -664,6 +693,8 @@ void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *r
     Visitor v = {
         .res = res,
         .parser = parser,
+        .root = root,
+        .dialect = dialect,
         .current_scope = &root_scope,
         .next_scope_id = 1,
         .loop_depth = 0,
@@ -682,6 +713,10 @@ void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *r
                            sym->line, sym->column + strlen(sym->name));
         }
     }
+}
+
+void visitor_analyze(AnalysisResult *res, const Parser *parser, const ASTNode *root) {
+    visitor_analyze_with_dialect(res, parser, root, MLANG_DIALECT_OCTAVE);
 }
 
 const Symbol *visitor_find_definition(const AnalysisResult *res, size_t line, size_t column) {

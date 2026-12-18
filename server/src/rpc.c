@@ -1,14 +1,17 @@
 #include "rpc.h"
 #include "cJSON.h"
+#include "config.h"
+#include "snippets.h"
 #include "transport.h"
 #include "visitor.h"
 #include "workspace.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "snippets.h"
 
 static Workspace ws;
+static MlangConfig cfg;
+static bool client_supports_snippets = true;
 
 static void send_json(cJSON *root) {
     char *serialized = cJSON_PrintUnformatted(root);
@@ -70,7 +73,23 @@ static void publish_diagnostics(const WorkspaceOpenDoc *doc) {
     send_json(notif);
 }
 
-static bool client_supports_snippets = true;
+static void apply_mlang_options(const cJSON *opts) {
+  if (!cJSON_IsObject(opts)) return;
+
+  const cJSON *dialect = cJSON_GetObjectItemCaseSensitive(opts, "dialect");
+  if (cJSON_IsString(dialect)) {
+    config_set_dialect(&cfg, dialect->valuestring);
+    workspace_set_dialect(&ws, cfg.dialect);
+  }
+
+  const cJSON *def_path = cJSON_GetObjectItemCaseSensitive(opts, "defaultPath");
+  if (cJSON_IsString(def_path)) {
+    config_set_default_path(&cfg, def_path->valuestring);
+    if (!ws.root_dir && cfg.default_path) {
+      workspace_set_root_path(&ws, cfg.default_path);
+    }
+  }
+}
 
 static void handle_initialize(const cJSON *id, const cJSON *params) {
     client_supports_snippets = true;
@@ -91,6 +110,9 @@ static void handle_initialize(const cJSON *id, const cJSON *params) {
         } else if (cJSON_IsString(root_path)) {
             workspace_set_root_path(&ws, root_path->valuestring);
         }
+
+        const cJSON *init_opts = cJSON_GetObjectItemCaseSensitive(params, "initializationOptions");
+        apply_mlang_options(init_opts);
 
         const cJSON *caps_in = cJSON_GetObjectItemCaseSensitive(params, "capabilities");
         const cJSON *td = cJSON_GetObjectItemCaseSensitive(caps_in, "textDocument");
@@ -122,6 +144,13 @@ static void handle_initialize(const cJSON *id, const cJSON *params) {
     cJSON_AddItemToObject(result, "capabilities", caps);
     cJSON_AddItemToObject(result, "serverInfo", info);
     send_json(make_response(id, result));
+}
+
+static void handle_did_change_configuration(const cJSON *params) {
+    if (!cJSON_IsObject(params)) return;
+    const cJSON *settings = cJSON_GetObjectItemCaseSensitive(params, "settings");
+    const cJSON *mlang = cJSON_GetObjectItemCaseSensitive(settings, "mlang");
+    apply_mlang_options(mlang);
 }
 
 static void handle_did_open(const cJSON *params) {
@@ -326,6 +355,8 @@ static void handle_completion(const cJSON *id, const cJSON *params) {
 }
 
 void rpc_init(void) {
+    client_supports_snippets = true;
+    config_init(&cfg);
     workspace_init(&ws);
 }
 
@@ -351,6 +382,8 @@ bool rpc_handle_message(const char *raw_json) {
         send_json(make_response(id_item, cJSON_CreateNull()));
     } else if (strcmp(method, "exit") == 0) {
         keep_running = false;
+    } else if (strcmp(method, "workspace/didChangeConfiguration") == 0) {
+        handle_did_change_configuration(params_item);
     } else if (strcmp(method, "textDocument/didOpen") == 0) {
         handle_did_open(params_item);
     } else if (strcmp(method, "textDocument/didChange") == 0) {
@@ -376,5 +409,6 @@ bool rpc_handle_message(const char *raw_json) {
 }
 
 void rpc_shutdown(void) {
+    config_free(&cfg);
     workspace_free(&ws);
 }

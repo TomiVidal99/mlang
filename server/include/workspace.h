@@ -1,6 +1,7 @@
 #ifndef WORKSPACE_H
 #define WORKSPACE_H
 
+#include "config.h"
 #include "parser.h"
 #include "visitor.h"
 #include <stdbool.h>
@@ -55,6 +56,7 @@ typedef struct {
 
 typedef struct {
     char *root_dir;
+    MlangDialect dialect;
     WorkspaceOpenDoc *open_docs;
     size_t open_count;
     size_t open_capacity;
@@ -65,6 +67,7 @@ typedef struct {
 
 void workspace_init(Workspace *ws);
 void workspace_free(Workspace *ws);
+void workspace_set_dialect(Workspace *ws, MlangDialect dialect);
 
 void workspace_set_root_uri(Workspace *ws, const char *root_uri);
 void workspace_set_root_path(Workspace *ws, const char *root_path);
